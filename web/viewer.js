@@ -25,8 +25,8 @@ const places = document.querySelector('#places');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 // Ground target (east, south), followed by the camera offset in metres.
 const views = new Map([
+  ['start', [-155.1, 316.1, 24.3, 52.7, 42.9]], // Where the site opens: Beit HaAm, with the parked Terrano.
   ['village', [0, 80, 0, 940, 265]],
-  ['drone', [-130, -110, 0, 1050, 1050]],
   ['tractor', [-83, 349, 40, 53, 80]],
   ['tower', [-166, 270, -24, 34, 30]],
   ['pool', [112, 215, -9, 21, 33]],
@@ -168,7 +168,7 @@ canvas.addEventListener('pointerup', async e => {
 });
 controls.addEventListener('change',()=>{ info.hidden = true; });
 const movementRay = new THREE.Raycaster();
-const OBSTACLE = /^(building|greenhouse|parked_paint|pylon_(steel|concrete)|water_bank|furniture_|street_(fixture|bark|cement|plaster|steel|yard_(bark|fence|plaster|fixture)))/;
+const OBSTACLE = /^(building|greenhouse|parked_(paint|trim)|pylon_(steel|concrete)|water_bank|furniture_|street_(fixture|bark|cement|plaster|steel|yard_(bark|fence|plaster|fixture)))/;
 let tiles; // Loads the small pieces near the camera, when the map is packaged for the web (scripts/build_site.mjs).
 
 /** Set up a mesh of the map, or of one of its tiles. */
@@ -182,7 +182,7 @@ function addToMap(node) {
     node.material.flatShading = true;
   }
   node.castShadow = !node.material.transparent && /^(building|greenhouse|parked_|street_petals|pylon_|water_reeds|furniture_|horse_|tree_|field_crops|street_(yard_|fixture|decor|cement|bark|trim|plaster|steel|leaves|wire|decals))/.test(node.name);
-  if (/^(building|greenhouse|parked_paint|pylon_(steel|concrete)|water_bank|street_(fixture|yard_(bark|fence|fixture)|cement|bark|plaster|steel))/.test(node.name)) solidBuildings.push(node);
+  if (/^(building|greenhouse|parked_(paint|trim)|pylon_(steel|concrete)|water_bank|street_(fixture|yard_(bark|fence|fixture)|cement|bark|plaster|steel))/.test(node.name)) solidBuildings.push(node);
 }
 new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/kfar_monash.glb', async gltf => {
   await terrainReady;
@@ -222,14 +222,17 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/kfar_monash.glb'
       sun.shadow.needsUpdate = true;
     },
   });
-  if (location.hash) visit(location.hash.slice(1), true);
-  else await enterCar();
-  if (driving) followCar(0);
+  if (!location.hash) {
+    await parkCar();
+    followCar(0);
+  }
+  visit(location.hash.slice(1), true);
   await tiles?.around(camera.position);
   document.querySelector('#loading').classList.add('hidden');
 }, event => {
   if (!event.lengthComputable || !event.total) return;
-  const pct = Math.floor(event.loaded / event.total * 100);
+  // The server may compress the file on the way, and then event.total is the smaller, compressed size.
+  const pct = Math.floor(event.loaded / (Number(document.querySelector('#loading').dataset.bytes) || event.total) * 100);
   document.querySelector('#loading').textContent = pct < 100 ? 'Loading Kfar Monash… ' + pct + '%' : 'Preparing the village…';
 }, error => {
   document.querySelector('#loading').textContent = 'Could not load the 3D map. Check your connection and reload.';
@@ -246,26 +249,19 @@ let placing = false; // The next click on the ground enters street view.
 let glide = null; // Where the map buttons are turning or zooming the aerial camera to.
 let flight = null;
 let driving = false; // Driving is street view from behind the car, so walking is true as well.
-let flying = false; // The drone is the aerial map flown with the street view controls, so walking is false.
-let touring = false; // The drone circles the village until someone takes the controls.
-const velocity = new THREE.Vector3();
-const held = (...codes) => Number(codes.some(code => keys.has(code)));
 
 let yaw = 0;
 let pitch = 0;
 const clock = new THREE.Clock();
 
-function setFlying(active) {
-  flying = touring = active;
-  velocity.set(0, 0, 0);
-  keys.clear();
-  controls.enabled = !active;
-  document.body.classList.toggle('walking', active);
-  document.body.classList.toggle('flying', active);
+function setLens() {
+  camera.aspect = innerWidth / innerHeight;
+  // An upright phone shows only a narrow strip of the road, so it gets a wider lens.
+  camera.fov = driving ? camera.aspect < 1 ? 74 : 60 : walking ? 75 : 55;
+  camera.updateProjectionMatrix();
 }
 
 function setWalking(active, inCar = false) {
-  setFlying(false);
   places.open = false;
   flight = null;
   walking = active;
@@ -276,8 +272,7 @@ function setWalking(active, inCar = false) {
   speedometer.hidden = !driving;
   controls.enabled = !active;
   camera.near = active ? .055 : .55;
-  camera.fov = driving ? 60 : active ? 75 : 55;
-  camera.updateProjectionMatrix();
+  setLens();
   scene.fog = active ? new THREE.FogExp2('#add9f9', driving ? .0018 : .0022) : new THREE.Fog('#add9f9', 65, 1650);
   sun.intensity = active ? 5.05 : 4.65;
   ambient.intensity = active ? 1.82 : 1.33;
@@ -325,7 +320,6 @@ function visit(key, immediate = false) {
     return;
   }
   if (walking || immediate) setWalking(false);
-  setFlying(key === 'drone');
   setPlacing(false);
   info.hidden = true;
   glide = null;
@@ -333,7 +327,7 @@ function visit(key, immediate = false) {
   controls.enableDamping = false;
   controls.update();
   controls.enableDamping = true;
-  const [x,z,dx,h,dz] = views.get(key) ?? views.get('tractor');
+  const [x,z,dx,h,dz] = views.get(key) ?? views.get('start');
   const target = new THREE.Vector3(x,heightAt(x,z),z);
   const offset = new THREE.Vector3(dx,h,dz);
   if (key !== 'tractor') offset.multiplyScalar(Math.max(1, Math.min(2, .94/camera.aspect)));
@@ -354,35 +348,6 @@ function fly(delta) {
   camera.position.lerpVectors(f.offset, f.end, t).add(controls.target);
   camera.position.y += 4*t*(1-t)*f.lift;
   if (t === 1) flight = null;
-}
-/** Circle the village, then fly where the keys and the drag point. The target stays on the ground ahead, as on the map. */
-function flyDrone(delta) {
-  if (touring && (look || keys.size)) {
-    touring = false;
-    flight = null;
-    aerial();
-    yaw = orbit.theta;
-    pitch = orbit.phi - Math.PI/2;
-  }
-  if (flight) return;
-  if (touring) {
-    aerial();
-    if (!reducedMotion.matches) orbit.theta += .05*delta;
-    camera.position.setFromSpherical(orbit).add(controls.target);
-    return;
-  }
-  const at = camera.position, speed = THREE.MathUtils.clamp((at.y - heightAt(at.x, at.z))*.4, 8, 300);
-  offset.set(held('KeyD', 'ArrowRight') - held('KeyA', 'ArrowLeft'), held('Space') - held('ShiftLeft', 'ShiftRight'), held('KeyS', 'ArrowDown') - held('KeyW', 'ArrowUp'));
-  offset.clampLength(0, 1).applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw).multiplyScalar(speed);
-  at.addScaledVector(velocity.lerp(offset, 1 - Math.exp(-4*delta)), delta);
-  at.x = THREE.MathUtils.clamp(at.x, -2200, 2200);
-  at.z = THREE.MathUtils.clamp(at.z, -2200, 2200);
-  // shortcut: nothing is solid to the drone, so it stays above the homes but passes through tall trees and the water tower; test solidBuildings if that matters.
-  const ground = heightAt(at.x, at.z);
-  at.y = THREE.MathUtils.clamp(at.y, ground + 12, ground + 2200);
-  pitch = THREE.MathUtils.clamp(pitch, -1.5, -.07); // The map controls cannot look above the horizon.
-  const reach = Math.min(3000, (at.y - ground)/Math.sin(-pitch));
-  controls.target.copy(at).sub(offset.setFromSphericalCoords(reach, pitch + Math.PI/2, yaw));
 }
 places.addEventListener('click', event => {
   const link = event.target.closest('a');
@@ -431,9 +396,7 @@ function showHeading() {
   tilt.setAttribute('aria-label', tilt.title);
 }
 document.querySelector('#drive').addEventListener('click', enterCar);
-document.querySelector('#drone').addEventListener('click', () => visit('drone'));
-const leave = () => flying ? setFlying(false) : setWalking(false);
-document.querySelector('#back').addEventListener('click', leave);
+document.querySelector('#back').addEventListener('click', () => setWalking(false));
 // The car starts in the disabled bay at Beit HaAm nearest the south gate, facing the water tower, and stays where it was left.
 const [gateX, gateZ] = atGate(0, 0);
 const carStart = { x: -155.5, z: 347.4, yaw: -.12, speed: 0, steer: 0, spin: 0, braking: false };
@@ -455,17 +418,20 @@ async function prepareCar() {
   lift = surfaceMap(surfaces, heightAt);
   solid = solidMap(obstacles, trunks, heightAt);
 }
+const parkCar = () => carReady ??= prepareCar().catch(error => {
+  carReady = null; // The next click tries again.
+  throw error;
+});
 async function enterCar() {
-  await (carReady ??= prepareCar().catch(error => {
-    carReady = null; // The next click tries again.
-    throw error;
-  }));
+  document.querySelector('#drive').classList.remove('invite');
+  await parkCar();
   yaw = 0;
   pitch = -.045;
   setWalking(true, true);
 }
 const focus = new THREE.Vector3();
 function followCar(delta) {
+  const held = (...codes) => Number(codes.some(code => keys.has(code)));
   // shortcut: a moving beam does not stop the car, so above about 50 km/h it passes through; make the beam solid if that matters.
   if (reducedMotion.matches) waited = Infinity;
   else if (waited || Math.hypot(state.x-gateX, state.z-gateZ) < 80) waited += delta;
@@ -498,10 +464,10 @@ function walkFrom(event) {
 canvas.addEventListener('dblclick', walkFrom);
 let look = null;
 canvas.addEventListener('pointerdown', event => {
-  if ((walking || flying) && !look) look = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  if (walking && !look) look = { id: event.pointerId, x: event.clientX, y: event.clientY };
 });
 document.addEventListener('pointermove', event => {
-  if (!(walking || flying) || event.pointerId !== look?.id) return;
+  if (!walking || event.pointerId !== look?.id) return;
   yaw += (event.clientX - look.x) * 0.0025;
   pitch = THREE.MathUtils.clamp(pitch + (event.clientY - look.y) * 0.0025, -1.4, 1.4);
   look.x = event.clientX;
@@ -523,12 +489,12 @@ document.addEventListener('keydown', event => {
     info.hidden = true;
     setPlacing(false);
   }
-  if ((walking || flying) && event.code === 'Escape') {
-    leave();
+  if (walking && event.code === 'Escape') {
+    setWalking(false);
     return;
   }
   // The car reads its obstacles from the finished scene, so wait for the map to load.
-  if (!walking && !flying && event.code === 'KeyD' && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey && document.querySelector('#loading.hidden')) {
+  if (!walking && event.code === 'KeyD' && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey && document.querySelector('#loading.hidden')) {
     enterCar();
     return;
   }
@@ -536,7 +502,7 @@ document.addEventListener('keydown', event => {
     Object.assign(state, carStart);
     waited = 0;
   }
-  if ((walking || flying) && ['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'].includes(event.code)) {
+  if (walking && ['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'].includes(event.code)) {
     keys.add(event.code);
     event.preventDefault();
   }
@@ -546,9 +512,19 @@ document.addEventListener('keyup', event => keys.delete(event.code));
 controls.addEventListener('start', () => { dragging = true; glide = null; flight = null; });
 controls.addEventListener('end', () => { dragging = false; });
 
+let frameTime = 1/60;
+/** Draw fewer pixels on a phone that cannot keep up. */
+function easeLoad(delta) {
+  frameTime += (delta-frameTime)*.04;
+  if (frameTime < 1/28 || renderer.getPixelRatio() <= 1) return;
+  renderer.setPixelRatio(Math.max(1, renderer.getPixelRatio()-.25));
+  frameTime = 1/60; // Give the new size time to show its effect.
+}
+
 function render() {
   requestAnimationFrame(render);
   const delta = Math.min(clock.getDelta(), 0.05);
+  if (touch && document.querySelector('#loading.hidden')) easeLoad(delta);
   if (!reducedMotion.matches) poolTime.value += delta;
   if (driving) {
     followCar(delta);
@@ -573,9 +549,8 @@ function render() {
     if (camera.position.distanceTo(sun.target.position) > 10) updateSun();
   }
   if (!walking) {
-    if (flying) flyDrone(delta);
     if (flight) fly(delta);
-    else if (!dragging && !flying) {
+    else if (!dragging) {
       // Keep the pivot on the ground and inside the map, so zooming and rotating stay predictable.
       const { x, y, z } = controls.target;
       const shift = new THREE.Vector3(THREE.MathUtils.clamp(x, -1300, 1300) - x, heightAt(x, z) - y, THREE.MathUtils.clamp(z, -1300, 1300) - z);
@@ -608,7 +583,6 @@ function render() {
 }
 render();
 addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
+  setLens();
   renderer.setSize(innerWidth, innerHeight);
 });
