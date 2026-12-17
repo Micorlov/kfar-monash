@@ -39,6 +39,9 @@ const views = new Map([
 // The comparison gallery links to these ground-level views. Aim at a point
 // on the façade so that slopes in the terrain are included in the pitch.
 const frontages = new Map([
+  ['walk-beit-haam', [-160.1, 349.8, -158, 308, .65]],
+  ['walk-cowshed', [-172.2, 357.4, -177, 343, 1.5]],
+  ['walk-hall-lawn', [-74, 316.5, -120, 290, 1.3]],
   ['walk-stone-path', [-50.5, 203.6, -57.34, 201.55, 1.07]],
   ['walk-reed-porch', [-252.7, 230.7, -256, 225.5, 1.9]],
   ['walk-east-pergola', [-226, 239.2, -233, 235, 2.1]],
@@ -399,7 +402,7 @@ document.querySelector('#drive').addEventListener('click', enterCar);
 document.querySelector('#back').addEventListener('click', () => setWalking(false));
 // The car starts in the disabled bay at Beit HaAm nearest the south gate, facing the water tower, and stays where it was left.
 const [gateX, gateZ] = atGate(0, 0);
-const carStart = { x: -155.5, z: 347.4, yaw: -.12, speed: 0, steer: 0, spin: 0, braking: false };
+const carStart = { x: -155.5, z: 347.4, yaw: -.12, speed: 0, side: 0, turn: 0, steer: 0, spin: 0, braking: false };
 const state = { ...carStart };
 let car = null, carReady = null;
 let beam, waited = 0; // Seconds since the car first came near the gate.
@@ -427,14 +430,16 @@ async function enterCar() {
   await parkCar();
   yaw = 0;
   pitch = -.045;
+  chase = state.yaw;
   setWalking(true, true);
 }
 const focus = new THREE.Vector3();
+let chase = carStart.yaw; // Where the camera behind the car faces.
 function followCar(delta) {
   const held = (...codes) => Number(codes.some(code => keys.has(code)));
-  // shortcut: a moving beam does not stop the car, so above about 50 km/h it passes through; make the beam solid if that matters.
+  // The beam does not stop the car, so it starts early enough for a fast one.
   if (reducedMotion.matches) waited = Infinity;
-  else if (waited || Math.hypot(state.x-gateX, state.z-gateZ) < 80) waited += delta;
+  else if (waited || Math.hypot(state.x-gateX, state.z-gateZ) < Math.max(80, Math.abs(state.speed)*6)) waited += delta;
   beam.slide(waited);
   drive(state, {
     throttle: held('KeyW', 'ArrowUp') - held('KeyS', 'ArrowDown'),
@@ -444,10 +449,13 @@ function followCar(delta) {
   car.place(state, heightAt, lift, delta);
   placeCarShadow(state);
   if (Math.abs(state.speed) > 1) info.hidden = true;
-  speedometer.querySelector('strong').textContent = Math.round(Math.abs(state.speed)*3.6);
+  speedometer.querySelector('strong').textContent = Math.round(Math.hypot(state.speed, state.side)*3.6);
   // The view swings back behind the car once it is moving.
   if (!look) yaw = THREE.MathUtils.lerp(Math.atan2(Math.sin(yaw), Math.cos(yaw)), 0, Math.min(1, Math.abs(state.speed)*.25*delta));
-  const around = state.yaw + yaw, rise = THREE.MathUtils.clamp(.2-pitch, .06, 1.3);
+  // It trails the turn and looks where the car is going, so a drift shows the car from the side.
+  const heading = state.yaw + (state.speed > 3 ? Math.atan2(-state.side, state.speed)*.6 : 0);
+  chase += Math.atan2(Math.sin(heading-chase), Math.cos(heading-chase)) * (1 - Math.exp(-6*delta));
+  const around = chase + yaw, rise = THREE.MathUtils.clamp(.2-pitch, .06, 1.3);
   const distance = 6.2 + Math.abs(state.speed)*.06;
   focus.set(state.x - 1.2*Math.sin(state.yaw), car.position.y + 1.25, state.z - 1.2*Math.cos(state.yaw));
   camera.position.set(Math.sin(around)*Math.cos(rise), Math.sin(rise), Math.cos(around)*Math.cos(rise)).multiplyScalar(distance).add(focus);
@@ -500,6 +508,7 @@ document.addEventListener('keydown', event => {
   }
   if (driving && event.code === 'KeyR') {
     Object.assign(state, carStart);
+    chase = state.yaw;
     waited = 0;
   }
   if (walking && ['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'].includes(event.code)) {
