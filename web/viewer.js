@@ -9,6 +9,7 @@ import { plantTrees } from './trees.js';
 import { addSwifts } from './swifts.js';
 import { streamTiles } from './tiles.js';
 import { atGate, cutBeam } from './gate.js';
+import { carSounds } from './sound.js';
 
 const canvas = document.querySelector('#map');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -252,6 +253,7 @@ let placing = false; // The next click on the ground enters street view.
 let glide = null; // Where the map buttons are turning or zooming the aerial camera to.
 let flight = null;
 let driving = false; // Driving is street view from behind the car, so walking is true as well.
+let sounds = null;
 
 let yaw = 0;
 let pitch = 0;
@@ -271,6 +273,7 @@ function setWalking(active, inCar = false) {
   setPlacing(false);
   glide = null;
   driving = inCar;
+  sounds?.on(driving);
   document.body.classList.toggle('walking', active);
   speedometer.hidden = !driving;
   controls.enabled = !active;
@@ -427,6 +430,7 @@ const parkCar = () => carReady ??= prepareCar().catch(error => {
 });
 async function enterCar() {
   document.querySelector('#drive').classList.remove('invite');
+  sounds ??= carSounds(); // Before any await, while the browser still counts this as a click.
   await parkCar();
   yaw = 0;
   pitch = -.045;
@@ -441,11 +445,13 @@ function followCar(delta) {
   if (reducedMotion.matches) waited = Infinity;
   else if (waited || Math.hypot(state.x-gateX, state.z-gateZ) < Math.max(80, Math.abs(state.speed)*6)) waited += delta;
   beam.slide(waited);
-  drive(state, {
+  const input = {
     throttle: held('KeyW', 'ArrowUp') - held('KeyS', 'ArrowDown'),
     steer: held('KeyA', 'ArrowLeft') - held('KeyD', 'ArrowRight'),
     handbrake: keys.has('Space'),
-  }, delta, solid);
+  };
+  drive(state, input, delta, solid);
+  sounds?.update(state, input, lift(state.x, state.z) > .04, delta);
   car.place(state, heightAt, lift, delta);
   placeCarShadow(state);
   if (Math.abs(state.speed) > 1) info.hidden = true;

@@ -89,6 +89,7 @@ function step(car, { throttle, steer, handbrake }, dt, solid) {
   };
   // A car that already touches something may still move away from it.
   const touching = blockedPoints(car, solid), free = pose => blockedPoints(pose, solid) <= touching;
+  const { x: wasX, z: wasZ } = velocity;
   let next = move();
   for (let i = 0; i < 3 && !free(next); i++) {
     bounce(velocity, next, solid);
@@ -98,6 +99,7 @@ function step(car, { throttle, steer, handbrake }, dt, solid) {
   if (!free(next)) next = [0, .05, -.05, .12, -.12, .2, -.2].map(aside => move(aside, 0)).find(free);
   if (next) Object.assign(car, next);
   else Object.assign(velocity, { x: 0, z: 0, turn: 0 });
+  car.hit = Math.max(car.hit, Math.hypot(velocity.x-wasX, velocity.z-wasZ));
 
   const s1 = Math.sin(car.yaw), c1 = Math.cos(car.yaw);
   car.speed = -velocity.x*s1 - velocity.z*c1;
@@ -110,9 +112,11 @@ function step(car, { throttle, steer, handbrake }, dt, solid) {
 /**
  * Advance the car. input: throttle and steer from -1 to 1 (left is +1), and handbrake.
  * The car has a speed forward, a speed to its right (side) and a rate of turning left (turn).
+ * hit is the speed in m/s that the hardest knock of this call took from it.
  */
 export function drive(car, input, dt, solid = () => false) {
   const steps = Math.ceil(dt*120);
+  car.hit = 0;
   for (let i = 0; i < steps; i++) step(car, input, dt/steps, solid);
 }
 
