@@ -582,7 +582,10 @@ function render() {
   else renderer.render(scene, camera);
 }
 render();
-addEventListener('resize', () => {
+function fitScreen() {
   setLens();
   renderer.setSize(innerWidth, innerHeight);
-});
+}
+addEventListener('resize', fitScreen);
+// Safari on a sideways phone widens the page after loading without a resize event.
+new ResizeObserver(fitScreen).observe(document.documentElement);

@@ -78,6 +78,7 @@
       #speed { left:50%; transform:translateX(-50%); bottom:calc(20px + env(safe-area-inset-bottom)); white-space:nowrap; }
     }
     @media(pointer:coarse) and (orientation:landscape) {
+      .menu { grid-template-columns:44px 44px; bottom:calc(16px + env(safe-area-inset-bottom)); }
       #speed { left:auto; right:calc(10px + env(safe-area-inset-right)); top:calc(10px + env(safe-area-inset-top)); bottom:auto; transform:none; }
     }
   </style>
@@ -133,6 +134,6 @@
   </div>
   <div id="speed" class="panel" hidden><strong>0</strong> km/h</div>
   <aside id="building-info" class="panel" aria-live="polite" hidden><strong></strong><span></span></aside>
-  <script type="module" src="web/viewer.js?v=11"></script>
+  <script type="module" src="web/viewer.js?v=12"></script>
 </body>
 </html>
