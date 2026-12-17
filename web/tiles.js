@@ -11,7 +11,7 @@ const RETRY = 5000; // Milliseconds.
 
 /** Returns undefined for a map in one piece. */
 export function streamTiles(map, heightAt, { add, remove }) {
-  const { rings } = map.userData;
+  const { rings, always = [] } = map.userData;
   if (!rings) return;
   MeshoptDecoder.useWorkers?.(2);
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
@@ -19,7 +19,7 @@ export function streamTiles(map, heightAt, { add, remove }) {
   map.traverse(node => {
     if (!node.isMesh) return;
     sources.set(node.name, node.material);
-    if (node.geometry.attributes._grow) growCards(node.material, rings);
+    if (node.geometry.attributes._grow) growCards(node.material, rings.filter(ring => ring.sparse));
     for (const value of Object.values(node.material)) if (value?.isTexture && value.name.startsWith('stream_')) {
       if (!pictures.has(value.name)) pictures.set(value.name, { textures: new Set(), small: value.source.data, wanted: false });
       pictures.get(value.name).textures.add(value);
@@ -85,14 +85,14 @@ export function streamTiles(map, heightAt, { add, remove }) {
   }
 
   const last = new THREE.Vector3(Infinity, 0, 0);
-  let moved = true, checked = 0;
+  let moved = true, checked = 0, waiting = false; // While the loading screen is up, large pieces go first.
   function update(position) {
     const now = performance.now();
     if (!moved && position.distanceTo(last) < 4 && now-checked < 1000) return;
     moved = false;
     checked = now;
     last.copy(position);
-    const wanted = new Set();
+    const wanted = new Set(always);
     for (const tile of tiles) {
       tile.distance = tile.box.distanceToPoint(position);
       if (tile.distance < SHARP) tile.textures.forEach(name => wanted.add(name));
@@ -100,7 +100,7 @@ export function streamTiles(map, heightAt, { add, remove }) {
       if (tile.meshes && tile.distance > tile.near*KEEP) drop(tile);
     }
     let free = AT_ONCE-tiles.filter(tile => tile.loading).length;
-    for (const tile of missing().filter(tile => !tile.loading && now > tile.retry).sort((a, b) => a.distance-b.distance).slice(0, Math.max(0, free))) load(tile);
+    for (const tile of missing().filter(tile => !tile.loading && now > tile.retry).sort((a, b) => waiting && b.near-a.near || a.distance-b.distance).slice(0, Math.max(0, free))) load(tile);
     for (const [name, picture] of pictures) {
       picture.wanted = wanted.has(name);
       if (picture.wanted && !picture.full && !picture.loading && now > (picture.retry ?? 0)) sharpen(name, picture);
@@ -113,14 +113,16 @@ export function streamTiles(map, heightAt, { add, remove }) {
   }
   const missing = () => tiles.filter(tile => tile.url && !tile.meshes && tile.distance < tile.near);
 
-  /** Wait until everything in the first ring around a place is there, but not for long on a slow connection. */
+  /** Wait until the large pieces around a place are there, but not for long on a slow connection. From high up more is in view. */
   async function around(position) {
     const start = performance.now();
+    waiting = true;
     do {
       update(position);
       await new Promise(resolve => setTimeout(resolve, 50));
     } while (performance.now()-start < 15000
-      && (missing().some(tile => tile.near === rings[0].near) || [...pictures.values()].some(picture => picture.loading)));
+      && missing().some(tile => tile.near === rings.at(-1).near && tile.distance < Math.max(300, position.y*1.3)));
+    waiting = false;
   }
   return { update, around, tiles, pictures };
 }

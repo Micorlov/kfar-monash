@@ -1,6 +1,7 @@
 // Red 2002 Nissan Terrano, the short three-door. Origin: on the ground under the rear axle, facing -Z.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 
 const WHEELBASE = 2.45, TRACK = 1.455, WHEEL = .368;
 const HALF_BASE = WHEELBASE/2; // The centre of mass lies midway between the axles.
@@ -179,7 +180,7 @@ function label(text, color, background, width, height) {
 
 /** The model is prepared by scripts/prepare_cars.py: paint, glass, tail, trim and four loose wheels. */
 export async function buildTerrano(envMap) {
-  const { scene: model } = await new GLTFLoader().loadAsync('assets/terrano.glb');
+  const { scene: model } = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync('assets/terrano.glb');
   const car = new THREE.Group(), body = new THREE.Group();
   car.add(body);
   const part = name => model.getObjectByName(name);

@@ -226,13 +226,17 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/kfar_monash.glb'
       sun.shadow.needsUpdate = true;
     },
   });
-  if (!location.hash) {
-    await parkCar();
-    followCar(0);
-  }
   visit(location.hash.slice(1), true);
-  await tiles?.around(camera.position);
+  // The opening view is complete in the base. Other places may still lack large pieces.
+  if (location.hash) await tiles?.around(camera.position);
   document.querySelector('#loading').classList.add('hidden');
+  if (location.hash) return;
+  // The parked car arrives once the map is on screen.
+  await new Promise(resolve => setTimeout(resolve));
+  await parkCar();
+  car.place(state, heightAt, lift, 0);
+  placeCarShadow(state);
+  sun.shadow.needsUpdate = true;
 }, event => {
   if (!event.lengthComputable || !event.total) return;
   // The server may compress the file on the way, and then event.total is the smaller, compressed size.

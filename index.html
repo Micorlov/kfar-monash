@@ -95,9 +95,27 @@
       document.head.append(Object.assign(document.createElement('script'), { async: true, src: 'https://www.googletagmanager.com/gtag/js?id=G-NF0QPNKECT' }));
     }
   </script>
+  <link rel="modulepreload" href="./node_modules/three/build/three.module.js">
+  <link rel="modulepreload" href="./node_modules/three/build/three.core.js">
+  <link rel="modulepreload" href="./web/ambient.js">
+  <link rel="modulepreload" href="./web/car.js">
+  <link rel="modulepreload" href="./web/daylight.js">
+  <link rel="modulepreload" href="./web/gate.js">
+  <link rel="modulepreload" href="./web/sound.js">
+  <link rel="modulepreload" href="./web/swifts.js">
+  <link rel="modulepreload" href="./web/tiles.js">
+  <link rel="modulepreload" href="./web/trees.js">
+  <link rel="modulepreload" href="./node_modules/three/examples/jsm/controls/MapControls.js">
+  <link rel="modulepreload" href="./node_modules/three/examples/jsm/controls/OrbitControls.js">
+  <link rel="modulepreload" href="./node_modules/three/examples/jsm/loaders/GLTFLoader.js">
+  <link rel="modulepreload" href="./node_modules/three/examples/jsm/libs/meshopt_decoder.module.js">
+  <link rel="modulepreload" href="./node_modules/three/examples/jsm/utils/BufferGeometryUtils.js">
+  <link rel="modulepreload" href="./node_modules/three/examples/jsm/utils/SkeletonUtils.js">
+  <link rel="modulepreload" href="./node_modules/three/examples/jsm/postprocessing/Pass.js">
+  <link rel="preload" href="assets/kfar_monash.glb" as="fetch" crossorigin>
 </head>
 <body>
-  <div id="loading" data-bytes="39471048" role="status">Loading Kfar Monash…</div>
+  <div id="loading" data-bytes="13735488" role="status">Loading Kfar Monash…</div>
   <canvas id="map" aria-label="Interactive 3D map of Kfar Monash"></canvas>
   <details id="places" class="panel">
     <summary title="Explore Kfar Monash" aria-label="Explore Kfar Monash">
@@ -144,6 +162,6 @@
   </div>
   <div id="speed" class="panel" hidden><strong>0</strong> km/h</div>
   <aside id="building-info" class="panel" aria-live="polite" hidden><strong></strong><span></span></aside>
-  <script type="module" src="web/viewer.js?v=14"></script>
+  <script type="module" src="web/viewer.js?v=15"></script>
 </body>
 </html>

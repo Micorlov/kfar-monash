@@ -1,9 +1,9 @@
 // The sliding beam of the yellow south gate. landmarks.py models it standing open.
 import * as THREE from 'three';
 
-// GATE_FRAME of landmarks.py as (east, south): the middle of the road, and the way into the village.
-const X = -108.3, Z = 489.2, LENGTH = Math.hypot(.2, .98), EAST = .2/LENGTH, NORTH = .98/LENGTH;
-const TRAVEL = 8.9; // From the open place to the post on the east side.
+// GATE_FRAME of landmarks.py as (east, south), and the way into the village.
+const X = -105.37, Z = 481.81, LENGTH = Math.hypot(.2, .98), EAST = .2/LENGTH, NORTH = .98/LENGTH;
+const TRAVEL = 7.4; // From the open place to the post on the east side.
 const WAIT = 1.2, SLIDE = 4.5; // Seconds.
 
 export const gateYaw = -Math.atan2(EAST, NORTH);
