@@ -10,6 +10,7 @@ import { addSwifts } from './swifts.js';
 import { streamTiles } from './tiles.js';
 import { atGate, cutBeam } from './gate.js';
 import { carSounds } from './sound.js';
+import { cover, switchMode, track } from './stats.js';
 
 const canvas = document.querySelector('#map');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -41,8 +42,10 @@ const views = new Map([
 // on the façade so that slopes in the terrain are included in the pitch.
 const frontages = new Map([
   ['walk-beit-haam', [-160.1, 349.8, -158, 308, .65]],
+  ['walk-barn-frame', [-171, 349.5, -178, 338.5, 1.7]],
+  ['walk-parking-steps', [-157.7, 341, -148, 336.5, 1.2]],
   ['walk-cowshed', [-172.2, 357.4, -177, 343, 1.5]],
-  ['walk-hall-lawn', [-74, 316.5, -120, 290, 1.3]],
+  ['walk-hall-lawn', [-81, 319.5, -119, 298, 1.1]],
   ['walk-stone-path', [-50.5, 203.6, -57.34, 201.55, 1.07]],
   ['walk-reed-porch', [-252.7, 230.7, -256, 225.5, 1.9]],
   ['walk-east-pergola', [-226, 239.2, -233, 235, 2.1]],
@@ -162,6 +165,7 @@ canvas.addEventListener('pointerup', async e => {
   const entry = records?.find(([end]) => hit.faceIndex < end);
   if (!entry) return;
   const [,source,id,height,method,year] = entry;
+  track('building_info', { building: `${source} ${id}` });
   const measured = method === 'BLDG_HT' || method === 'mapped height';
   info.querySelector('strong').textContent = height.toFixed(2) + ' m · ' + (measured ? 'Recorded height' : 'Estimated height');
   info.querySelector('span').textContent = [sourceNames[source] ?? source, year, id ? '#' + id : ''].filter(Boolean).join(' · ');
@@ -230,6 +234,7 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/kfar_monash.glb'
   // The opening view is complete in the base. Other places may still lack large pieces.
   if (location.hash) await tiles?.around(camera.position);
   document.querySelector('#loading').classList.add('hidden');
+  track('map_ready', { seconds: Math.round(performance.now()/1000) });
   if (location.hash) return;
   // The parked car arrives once the map is on screen.
   await new Promise(resolve => setTimeout(resolve));
@@ -245,6 +250,7 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/kfar_monash.glb'
 }, error => {
   document.querySelector('#loading').textContent = 'Could not load the 3D map. Check your connection and reload.';
   console.error(error);
+  track('map_failed');
 });
 
 const speedometer = document.querySelector('#speed');
@@ -271,6 +277,7 @@ function setLens() {
 }
 
 function setWalking(active, inCar = false) {
+  switchMode(inCar ? 'drive' : active ? 'walk' : 'map');
   places.open = false;
   flight = null;
   walking = active;
@@ -297,6 +304,9 @@ function setWalking(active, inCar = false) {
   updateSun();
 }
 
+/** The menu place nearest to a spot, to tell where visitors choose to walk. */
+const nearest = (x, z) => [...views].map(([name, [px, pz]]) => [Math.hypot(x-px, z-pz), name]).sort(([a], [b]) => a-b)[0][1];
+
 function enterStreet(x, z, heading, incline = -.045) {
   camera.position.set(x, 0, z);
   camera.position.y = heightAt(camera.position.x,camera.position.z) + 1.8;
@@ -315,10 +325,13 @@ function setPlacing(active) {
 }
 document.querySelector('#street').addEventListener('click', event => {
   // A keyboard cannot point at the map, so it starts on Netiv HaTraktor.
-  if (event.detail === 0) enterStreet(streetStart.x, streetStart.z, streetHeading);
-  else setPlacing(!placing);
+  if (event.detail === 0) {
+    track('street_view', { place: nearest(streetStart.x, streetStart.z) });
+    enterStreet(streetStart.x, streetStart.z, streetHeading);
+  } else setPlacing(!placing);
 });
 function visit(key, immediate = false) {
+  if (frontages.has(key) || walks.has(key) || views.has(key)) track('place_visit', { place: key });
   if (frontages.has(key)) {
     const [x,z,tx,tz,h] = frontages.get(key);
     const rise = heightAt(tx,tz) + h - heightAt(x,z) - 1.8;
@@ -373,7 +386,12 @@ window.addEventListener('hashchange', () => {
 document.addEventListener('pointerdown', event => {
   if (!places.contains(event.target)) places.open = false;
 });
-document.querySelector('.menu').addEventListener('click', () => { flight = null; });
+document.querySelector('.menu').addEventListener('click', event => {
+  flight = null;
+  const button = event.target.closest('button');
+  if (button) track('map_control', { control: button.id });
+});
+places.addEventListener('toggle', () => { if (places.open) track('menu_open'); });
 const orbit = new THREE.Spherical(), offset = new THREE.Vector3();
 const aerial = () => orbit.setFromVector3(offset.subVectors(camera.position, controls.target));
 const TOP = .001; // Not zero: straight above the target the heading would be lost.
@@ -439,6 +457,7 @@ async function enterCar() {
   yaw = 0;
   pitch = -.045;
   chase = state.yaw;
+  track('drive_start');
   setWalking(true, true);
 }
 const focus = new THREE.Vector3();
@@ -455,7 +474,8 @@ function followCar(delta) {
     handbrake: keys.has('Space'),
   };
   drive(state, input, delta, solid);
-  sounds?.update(state, input, lift(state.x, state.z) > .04, delta);
+  cover(Math.hypot(state.speed, state.side)*delta);
+  sounds.update(state, input, lift(state.x, state.z) > .04, delta);
   car.place(state, heightAt, lift, delta);
   placeCarShadow(state);
   if (Math.abs(state.speed) > 1) info.hidden = true;
@@ -477,7 +497,9 @@ function walkFrom(event) {
   pointer.set(2*event.clientX/innerWidth-1, 1-2*event.clientY/innerHeight);
   pick.setFromCamera(pointer,camera);
   const [hit] = pick.intersectObjects([...mappedMeshes, ...groundMeshes],false);
-  if (hit && groundMeshes.includes(hit.object)) enterStreet(hit.point.x, hit.point.z, controls.getAzimuthalAngle());
+  if (!hit || !groundMeshes.includes(hit.object)) return;
+  track('street_view', { place: nearest(hit.point.x, hit.point.z) });
+  enterStreet(hit.point.x, hit.point.z, controls.getAzimuthalAngle());
 }
 canvas.addEventListener('dblclick', walkFrom);
 let look = null;
@@ -528,7 +550,12 @@ document.addEventListener('keydown', event => {
 });
 window.addEventListener('blur', () => keys.clear());
 document.addEventListener('keyup', event => keys.delete(event.code));
-controls.addEventListener('start', () => { dragging = true; glide = null; flight = null; });
+let moved = false;
+controls.addEventListener('start', () => {
+  dragging = true; glide = null; flight = null;
+  if (!moved) track('map_moved'); // Once: it separates visitors who used the map from those who only saw it.
+  moved = true;
+});
 controls.addEventListener('end', () => { dragging = false; });
 
 let frameTime = 1/60;
@@ -560,6 +587,7 @@ function render() {
       movementRay.ray.origin.y -= .92;
       movementRay.far = distance + 0.65;
       if (movementRay.intersectObjects(solidBuildings, false).length === 0) {
+        cover(distance);
         camera.position.x = THREE.MathUtils.clamp(camera.position.x + move.x * distance, -1290, 1290);
         camera.position.z = THREE.MathUtils.clamp(camera.position.z + move.z * distance, -1290, 1290);
       }

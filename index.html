@@ -102,6 +102,7 @@
   <link rel="modulepreload" href="./web/daylight.js">
   <link rel="modulepreload" href="./web/gate.js">
   <link rel="modulepreload" href="./web/sound.js">
+  <link rel="modulepreload" href="./web/stats.js">
   <link rel="modulepreload" href="./web/swifts.js">
   <link rel="modulepreload" href="./web/tiles.js">
   <link rel="modulepreload" href="./web/trees.js">
@@ -115,7 +116,7 @@
   <link rel="preload" href="assets/kfar_monash.glb" as="fetch" crossorigin>
 </head>
 <body>
-  <div id="loading" data-bytes="13735488" role="status">Loading Kfar Monash…</div>
+  <div id="loading" data-bytes="14000728" role="status">Loading Kfar Monash…</div>
   <canvas id="map" aria-label="Interactive 3D map of Kfar Monash"></canvas>
   <details id="places" class="panel">
     <summary title="Explore Kfar Monash" aria-label="Explore Kfar Monash">
@@ -124,6 +125,8 @@
     </summary>
     <nav aria-label="Village landmarks">
       <a href="#village" class="wide">Village overview</a>
+      <a href="#start">Beit HaAm</a>
+      <a href="#walk-beit-haam" class="walk-link" aria-label="Walk by Beit HaAm" title="Walk by Beit HaAm"></a>
       <a href="#tractor">Netiv HaTraktor</a>
       <a href="#walk" class="walk-link" aria-label="Walk Netiv HaTraktor" title="Walk Netiv HaTraktor"></a>
       <a href="#cafe">Village café</a>
@@ -162,6 +165,6 @@
   </div>
   <div id="speed" class="panel" hidden><strong>0</strong> km/h</div>
   <aside id="building-info" class="panel" aria-live="polite" hidden><strong></strong><span></span></aside>
-  <script type="module" src="web/viewer.js?v=15"></script>
+  <script type="module" src="web/viewer.js?v=16"></script>
 </body>
 </html>

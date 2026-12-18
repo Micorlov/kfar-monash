@@ -265,12 +265,14 @@ function finishSurface(node, reflection) {
   const asphalt = /^(street_road|road_local|road_major|yard_drive)$/.test(name);
   const verge = name === 'street_soil' || name === 'verge';
   const lane = name === 'street_road';
+  const lawn = name === 'leisure_lawn';
+  const localRoad = name === 'road_local';
   if ((asphalt || verge) && material.map && !material.normalMap) {
     material.bumpMap = material.map;
     material.bumpScale = verge ? .024 : .011;
   }
   // Overlay variations in moisture and wear in world space, independently of the repeating tiles.
-  material.customProgramCacheKey = () => 'ground-' + grass + '-' + asphalt + '-' + water + '-' + lane + '-' + verge;
+  material.customProgramCacheKey = () => ['ground',grass,asphalt,water,lane,verge,lawn,localRoad].join('-');
   material.onBeforeCompile = shader => {
     shader.uniforms.grain = { value: grain };
     shader.uniforms.axle = { value: axle };
@@ -295,7 +297,13 @@ function finishSurface(node, reflection) {
       float fine = texture2D(grain,p*3.2).r-.5;
       float grit = texture2D(grain,p*29.).r-.5;
       vec3 land = texture2D(aoMap,vAoMapUv).rgb;
-      ${grass ? `
+      ${lawn ? `
+        // Irrigated village lawns keep a green centre. Foot traffic scuffs
+        // the edges, with drier patches where trees shade the grass.
+        float dry = smoothstep(.17,.64,land.g+.32*land.b+.18*mottle+.17*fine);
+        diffuseColor.rgb *= vec3(.86,1.08,.91)*(1.+.22*broad+.19*mottle+.27*fine+.34*grit);
+        diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.235,.18,.069)*(1.+.44*fine+.75*grit),dry*.64);
+      ` : grass ? `
         // Dry patches cross the repeating surface tiles. Distort their edges with finer noise.
         vec2 q = p + vec2(mottle,fine)*.012;
         float wet = .53*texture2D(grain,q*.026).r + .28*texture2D(grain,q*.108).r
@@ -316,6 +324,16 @@ function finishSurface(node, reflection) {
         // Aggregate exposed in older, coarser patches of asphalt.
         float worn = smoothstep(.12,.29,.48*mottle+.31*fine+.15*grit);
         diffuseColor.rgb *= 1.-.14*worn;
+        ${localRoad ? `
+          // Dust collects at pavement boundaries. The atlas follows the
+          // actual road polygons, including the unkerbed parking apron.
+          float nearHall = 1.-smoothstep(70.,120.,distance(eastSouth,vec2(-155.,316.)));
+          float margin = nearHall*smoothstep(.18,.82,land.g+.16*mottle+.18*fine+.22*grit);
+          diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.31,.222,.14)
+                                  *(1.+.35*fine+.69*grit),margin*.65);
+          float litter = smoothstep(.30,.52,.62*fine+.55*grit+.18*mottle);
+          diffuseColor.rgb *= 1.-.53*litter*max(margin,nearHall*land.b);
+        ` : ''}
         ${lane ? `
           // A dust line with a broken, gravelly margin along the unkerbed road.
           float edge = abs(vMapUv.x*8.) + .12*mottle + .18*fine + .084*grit;
