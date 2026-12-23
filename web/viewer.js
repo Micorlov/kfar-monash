@@ -3,13 +3,14 @@ import * as THREE from 'three';
 import { MapControls } from 'three/addons/controls/MapControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { buildTerrano, drive, solidMap, surfaceMap } from './car.js';
+import { OPEN_GROUND, buildTerrano, drive, solidMap, surfaceMap } from './car.js';
 import { daylightSky, sunlight, skyReflection, streetReflection, placeCarShadow, finishMaterial, poolTime } from './daylight.js';
 import { plantTrees } from './trees.js';
 import { addSwifts } from './swifts.js';
 import { streamTiles } from './tiles.js';
 import { atGate, cutBeam } from './gate.js';
 import { carSounds } from './sound.js';
+import { skidMarks } from './skids.js';
 import { cover, switchMode, track } from './stats.js';
 
 const canvas = document.querySelector('#map');
@@ -41,6 +42,16 @@ const views = new Map([
 // The comparison gallery links to these ground-level views. Aim at a point
 // on the façade so that slopes in the terrain are included in the pitch.
 const frontages = new Map([
+  ['walk-traktor-72', [-73.075, 351.992, -70.655, 352.578, 1.18]],
+  ['walk-traktor-72-gate', [-72.107, 345.487, -69.113, 346.212, 1.26]],
+  ['walk-traktor-72-pots', [-70.608, 339.214, -67.595, 339.943, 0.81]],
+  ['walk-traktor-72-flags', [-66.876, 322.317, -63.527, 323.144, 1.02]],
+  ['walk-traktor-72-drive', [-65.528, 312.715, -59.626, 313.835, 1.1]],
+  ['walk-haprahim-37', [170.546, 122.299, 174.033, 123.751, 1.25]],
+  ['walk-doghouse', [-144.04, 165.484, -140.943, 165.628, .55]],
+  ['walk-play-yard', [169.612, 457.33, 170.519, 461.329, 1.04]],
+  ['walk-garden-tools', [225.983, -119.22, 227.103, -116.653, .55]],
+  ['walk-hammock', [-86.14, 12.019, -88.872, 11.403, .55]],
   ['walk-beit-haam', [-160.1, 349.8, -158, 308, .65]],
   ['walk-barn-frame', [-171, 349.5, -178, 338.5, 1.7]],
   ['walk-parking-steps', [-157.7, 341, -148, 336.5, 1.2]],
@@ -286,6 +297,7 @@ function setWalking(active, inCar = false) {
   driving = inCar;
   sounds?.on(driving);
   document.body.classList.toggle('walking', active);
+  document.body.classList.toggle('driving', driving);
   speedometer.hidden = !driving;
   controls.enabled = !active;
   camera.near = active ? .055 : .55;
@@ -341,6 +353,11 @@ function visit(key, immediate = false) {
   if (walks.has(key)) {
     enterStreet(...walks.get(key));
     return;
+  }
+  // #at=east,south,heading° stands at any point, to match a street photo.
+  if (key.startsWith('at=')) {
+    const [x,z,h] = key.slice(3).split(',').map(Number);
+    if ([x,z,h].every(Number.isFinite)) return enterStreet(x,z,THREE.MathUtils.degToRad(-h));
   }
   if (walking || immediate) setWalking(false);
   setPlacing(false);
@@ -431,7 +448,7 @@ const carStart = { x: -155.5, z: 347.4, yaw: -.12, speed: 0, side: 0, turn: 0, s
 const state = { ...carStart };
 let car = null, carReady = null;
 let beam, waited = 0; // Seconds since the car first came near the gate.
-let solid, lift;
+let solid, lift, skids;
 async function prepareCar() {
   car = await buildTerrano(streetEnvironment);
   scene.add(car);
@@ -440,11 +457,13 @@ async function prepareCar() {
   const obstacles = [], surfaces = [];
   scene.traverse(node => {
     if (!node.isMesh) return;
-    if (/^(road_|street_(road|paving))/.test(node.name)) surfaces.push(node);
+    if (/^(road_|street_(yard_)?(road|paving))/.test(node.name)) surfaces.push(node);
     if (OBSTACLE.test(node.name)) obstacles.push(node);
   });
   lift = surfaceMap(surfaces, heightAt);
   solid = solidMap(obstacles, trunks, heightAt);
+  skids = skidMarks(heightAt, lift);
+  scene.add(skids);
 }
 const parkCar = () => carReady ??= prepareCar().catch(error => {
   carReady = null; // The next click tries again.
@@ -452,7 +471,10 @@ const parkCar = () => carReady ??= prepareCar().catch(error => {
 });
 async function enterCar() {
   document.querySelector('#drive').classList.remove('invite');
-  sounds ??= carSounds(); // Before any await, while the browser still counts this as a click.
+  if (!sounds) {
+    sounds = carSounds(); // Before any await, while the browser still counts this as a click.
+    sounds.mute(muted);
+  }
   await parkCar();
   yaw = 0;
   pitch = -.045;
@@ -472,10 +494,13 @@ function followCar(delta) {
     throttle: held('KeyW', 'ArrowUp') - held('KeyS', 'ArrowDown'),
     steer: held('KeyA', 'ArrowLeft') - held('KeyD', 'ArrowRight'),
     handbrake: keys.has('Space'),
+    horn: keys.has('KeyH'),
   };
-  drive(state, input, delta, solid);
+  const paved = lift(state.x, state.z) > .04;
+  drive(state, input, delta, solid, paved ? 1 : OPEN_GROUND);
+  skids.follow(state, input.handbrake);
   cover(Math.hypot(state.speed, state.side)*delta);
-  sounds.update(state, input, lift(state.x, state.z) > .04, delta);
+  sounds.update(state, input, paved, delta);
   car.place(state, heightAt, lift, delta);
   placeCarShadow(state);
   if (Math.abs(state.speed) > 1) info.hidden = true;
@@ -517,7 +542,18 @@ document.addEventListener('pointermove', event => {
 for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, event => {
   if (event.pointerId === look?.id) look = null;
 });
-for (const button of document.querySelectorAll('.pad button')) {
+const muteButton = document.querySelector('#mute');
+let muted = false;
+try { muted = localStorage.getItem('muted') === 'true'; } catch { /* The browser blocks storage, so the choice lasts until the page closes. */ }
+function setMuted(on) {
+  muted = on;
+  sounds?.mute(on);
+  muteButton.setAttribute('aria-pressed', on);
+  try { localStorage.setItem('muted', on); } catch { /* See above. */ }
+}
+muteButton.setAttribute('aria-pressed', muted);
+muteButton.addEventListener('click', () => setMuted(!muted));
+for (const button of document.querySelectorAll('.tools [data-key]')) {
   button.addEventListener('pointerdown', () => keys.add(button.dataset.key));
   for (const type of ['pointerup', 'pointercancel', 'pointerleave']) button.addEventListener(type, () => keys.delete(button.dataset.key));
 }
@@ -543,7 +579,8 @@ document.addEventListener('keydown', event => {
     chase = state.yaw;
     waited = 0;
   }
-  if (walking && ['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'].includes(event.code)) {
+  if (driving && event.code === 'KeyM' && !event.repeat) setMuted(!muted);
+  if (walking && ['Space', 'KeyH', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'].includes(event.code)) {
     keys.add(event.code);
     event.preventDefault();
   }

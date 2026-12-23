@@ -3,11 +3,13 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 
-const WHEELBASE = 2.45, TRACK = 1.455, WHEEL = .368;
+export const WHEELBASE = 2.45, TRACK = 1.455;
+const WHEEL = .368;
 const HALF_BASE = WHEELBASE/2; // The centre of mass lies midway between the axles.
 // An arcade car, quicker and grippier than the real one. Metres, seconds and radians, for a car of mass 1.
 const TOP_SPEED = 46, POWER = 6.1, BRAKES = 11, REVERSE = 12, GRIP = 11, LOCK = .62, INERTIA = 1.6;
 const LIMIT = 1285;
+export const OPEN_GROUND = .6; // Grip of grass and earth against asphalt.
 
 // Points around the car at bumper height, closer together than one cell of the collision grid.
 const OUTLINE = [];
@@ -57,25 +59,28 @@ function bounce(velocity, pose, solid) {
   push(-nz, nx, THREE.MathUtils.clamp(-along(-nz, nx)/give(-nz, nx), -.25*hit, .25*hit));
 }
 
-function step(car, { throttle, steer, handbrake }, dt, solid) {
+function step(car, { throttle, steer, handbrake }, dt, solid, hold) {
+  const grip = GRIP*hold;
   const slowing = handbrake || throttle * car.speed < -.3; // Below that a turned wheel can nudge a starting car backwards.
   let pull;
   if (slowing || !throttle) {
     const brakes = handbrake ? 6 : slowing ? BRAKES : .6 + Math.abs(car.speed)*.05;
-    pull = -Math.sign(car.speed) * Math.min(brakes, Math.abs(car.speed)/dt);
+    pull = -Math.sign(car.speed) * Math.min(brakes*hold, Math.abs(car.speed)/dt);
   } else if (throttle > 0) pull = POWER * (1 - car.speed/TOP_SPEED);
   else pull = car.speed > -REVERSE ? -5 : 0;
+  // Soft ground drags on the wheels, so the car is slower there.
+  pull -= Math.sign(car.speed) * Math.min((1-hold)*(3 + .2*Math.abs(car.speed)), Math.max(0, Math.abs(car.speed)/dt - Math.abs(pull)));
 
   // At speed the wheels turn little further than the tyres can hold. In a slide they turn into it by themselves.
-  const lock = Math.min(LOCK, Math.atan(GRIP * WHEELBASE / Math.max(car.speed**2, .01)) + .07);
+  const lock = Math.min(LOCK, Math.atan(grip * WHEELBASE / Math.max(car.speed**2, .01)) + .07);
   const slide = car.speed > 3 && !handbrake ? Math.atan2(-car.side, car.speed) : 0;
   car.steer += THREE.MathUtils.clamp(THREE.MathUtils.clamp(steer*lock + slide*.6, -LOCK, LOCK) - car.steer, -3*dt, 3*dt);
 
   // Braking loads the front tyres and lightens the rear. The handbrake takes most of the rear grip away.
   const sin = Math.sin(car.steer), cos = Math.cos(car.steer), ahead = .5 - pull*.025;
   const nose = car.side - car.turn*HALF_BASE, rear = car.side + car.turn*HALF_BASE;
-  const front = tyre(nose*cos + car.speed*sin, car.speed*cos - nose*sin, GRIP*ahead, dt);
-  const back = tyre(rear, car.speed, GRIP*(1-ahead)*(handbrake ? .5 : 1.2), dt);
+  const front = tyre(nose*cos + car.speed*sin, car.speed*cos - nose*sin, grip*ahead, dt);
+  const back = tyre(rear, car.speed, grip*(1-ahead)*(handbrake ? .5 : 1.2), dt);
   const speed = car.speed + (pull + front*sin)*dt, side = car.side + (front*cos + back)*dt;
 
   const s = Math.sin(car.yaw), c = Math.cos(car.yaw);
@@ -114,11 +119,21 @@ function step(car, { throttle, steer, handbrake }, dt, solid) {
  * Advance the car. input: throttle and steer from -1 to 1 (left is +1), and handbrake.
  * The car has a speed forward, a speed to its right (side) and a rate of turning left (turn).
  * hit is the speed in m/s that the hardest knock of this call took from it.
+ * hold is the grip of the ground: 1 on asphalt, OPEN_GROUND beside it.
  */
-export function drive(car, input, dt, solid = () => false) {
+export function drive(car, input, dt, solid = () => false, hold = 1) {
   const steps = Math.ceil(dt*120);
   car.hit = 0;
-  for (let i = 0; i < steps; i++) step(car, input, dt/steps, solid);
+  for (let i = 0; i < steps; i++) step(car, input, dt/steps, solid, hold);
+}
+
+/** How much the rear and front tyres slip, from 0 up: they slide sideways, brake hard or are locked by the handbrake. */
+export function slipping(car, handbrake) {
+  const pace = Math.abs(car.speed), swing = car.turn*HALF_BASE;
+  const rear = Math.abs(car.side + swing);
+  const front = Math.abs((car.side - swing)*Math.cos(car.steer) + car.speed*Math.sin(car.steer));
+  const braking = !handbrake && car.braking ? Math.min(.45, (pace-6)/20) : 0;
+  return [Math.max((rear-1.5)/5, handbrake ? pace/12 : braking, 0), Math.max(Math.min(.5, (front-1.2)/4), braking, 0)];
 }
 
 const CELL = .5, HALF = 1300, SIZE = 2*HALF/CELL;

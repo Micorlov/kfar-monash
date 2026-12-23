@@ -51,6 +51,10 @@
     .pad { display:grid; grid-template-columns:repeat(3,44px); gap:3px; }
     .pad button:first-child { grid-column:2; }
     .pad button:nth-child(2) { grid-column:1; }
+    .extras { display:none; grid-template-columns:repeat(3,44px); gap:3px; }
+    .driving .extras { display:grid; }
+    .extras svg { width:24px; height:24px; fill:currentColor; }
+    #mute[aria-pressed=true] .on, #mute[aria-pressed=false] .off { display:none; }
     :focus-visible { outline:3px solid #e08a2c; outline-offset:1px; }
     #building-info { pointer-events:none; padding:13px 16px; font-size:14px; max-width:calc(100vw - 24px); width:max-content; z-index:3; }
     #building-info span { display:block; font-size:12px; color:#486257; margin-top:4px; }
@@ -65,17 +69,20 @@
     /* Phones and tablets: clear of the notch and home bar, with one thumb to steer and the other to drive. */
     @media(pointer:coarse) {
       body { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; }
-      .walking .tools { right:calc(10px + env(safe-area-inset-right)); left:calc(10px + env(safe-area-inset-left)); bottom:calc(20px + env(safe-area-inset-bottom)); grid-template-columns:64px 64px 1fr 64px; gap:8px; padding:0; background:none; box-shadow:none; backdrop-filter:none; pointer-events:none; }
-      .walking .pad { display:contents; }
+      .walking .tools { right:calc(10px + env(safe-area-inset-right)); left:calc(10px + env(safe-area-inset-left)); bottom:calc(20px + env(safe-area-inset-bottom)); grid-template-columns:64px 64px 1fr 64px; grid-template-rows:repeat(3,64px); gap:8px; padding:0; background:none; box-shadow:none; backdrop-filter:none; pointer-events:none; }
+      .walking .pad, .driving .extras { display:contents; }
       .walking .tools button { width:64px; height:64px; background:#fdfdfaef; border-radius:14px; pointer-events:auto; }
       .walking .tools button:active { background:#b9d6c8; }
       /* Far from the pedals, so that nobody leaves the car by mistake. */
       .walking .tools #back { position:fixed; left:calc(10px + env(safe-area-inset-left)); top:calc(10px + env(safe-area-inset-top)); width:48px; height:48px; }
-      .walking .pad [data-key=KeyW] { grid-area:1/4; }
-      .walking .pad [data-key=KeyS] { grid-area:2/4; }
-      .walking .pad [data-key=KeyA] { grid-area:2/1; }
-      .walking .pad [data-key=KeyD] { grid-area:2/2; }
-      #speed { left:50%; transform:translateX(-50%); bottom:calc(20px + env(safe-area-inset-bottom)); white-space:nowrap; }
+      .walking .pad [data-key=KeyW] { grid-area:2/4; }
+      .walking .pad [data-key=KeyS] { grid-area:3/4; }
+      .walking .pad [data-key=KeyA] { grid-area:3/1; }
+      .walking .pad [data-key=KeyD] { grid-area:3/2; }
+      .extras [data-key=Space] { grid-area:1/4; }
+      .extras [data-key=KeyH] { grid-area:2/1; }
+      .walking .tools #mute { position:fixed; left:calc(66px + env(safe-area-inset-left)); top:calc(10px + env(safe-area-inset-top)); width:48px; height:48px; }
+      #speed { left:calc(50% + 36px); transform:translateX(-50%); bottom:calc(20px + env(safe-area-inset-bottom)); padding:8px 12px; white-space:nowrap; } /* Midway between the steering and the pedals. */
     }
     @media(pointer:coarse) and (orientation:landscape) {
       .menu { grid-template-columns:44px 44px; bottom:calc(16px + env(safe-area-inset-bottom)); }
@@ -101,6 +108,7 @@
   <link rel="modulepreload" href="./web/car.js">
   <link rel="modulepreload" href="./web/daylight.js">
   <link rel="modulepreload" href="./web/gate.js">
+  <link rel="modulepreload" href="./web/skids.js">
   <link rel="modulepreload" href="./web/sound.js">
   <link rel="modulepreload" href="./web/stats.js">
   <link rel="modulepreload" href="./web/swifts.js">
@@ -116,7 +124,7 @@
   <link rel="preload" href="assets/kfar_monash.glb" as="fetch" crossorigin>
 </head>
 <body>
-  <div id="loading" data-bytes="14000728" role="status">Loading Kfar Monash…</div>
+  <div id="loading" data-bytes="15744532" role="status">Loading Kfar Monash…</div>
   <canvas id="map" aria-label="Interactive 3D map of Kfar Monash"></canvas>
   <details id="places" class="panel">
     <summary title="Explore Kfar Monash" aria-label="Explore Kfar Monash">
@@ -129,6 +137,9 @@
       <a href="#walk-beit-haam" class="walk-link" aria-label="Walk by Beit HaAm" title="Walk by Beit HaAm"></a>
       <a href="#tractor">Netiv HaTraktor</a>
       <a href="#walk" class="walk-link" aria-label="Walk Netiv HaTraktor" title="Walk Netiv HaTraktor"></a>
+      <a href="#walk-traktor-72" class="wide">Netiv HaTraktor 72</a>
+      <a href="#walk-traktor-72-flags" class="wide">Netiv HaTraktor 72 · Flags</a>
+      <a href="#walk-haprahim-37" class="wide">HaPrahim 37 · Egged stop</a>
       <a href="#cafe">Village café</a>
       <a href="#walk-cafe" class="walk-link" aria-label="Walk by the café" title="Walk by the café"></a>
       <a href="#store">Village store</a>
@@ -162,9 +173,14 @@
       <button data-key="KeyS" aria-label="Back">↓</button>
       <button data-key="KeyD" aria-label="Right">→</button>
     </div>
+    <div class="extras">
+      <button data-key="KeyH" aria-label="Horn" title="Horn (H)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h3l9 5V4L6 9zm14 1h5v1.6h-5zm0 3h5v1.6h-5z"/></svg></button>
+      <button data-key="Space" aria-label="Handbrake" title="Handbrake (Space)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12zM9.6 7.8v8.4h1.9v-2.9h1.1c1.9 0 3-1.1 3-2.7 0-1.7-1.1-2.8-3-2.8zm1.9 1.6h.9c.8 0 1.3.4 1.3 1.2s-.5 1.2-1.3 1.2h-.9z"/></svg></button>
+      <button id="mute" aria-label="Mute" aria-pressed="false" title="Mute (M)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 4V5L7 9z"/><path class="on" d="M14.5 8a5 5 0 0 1 0 8v-2.1a3 3 0 0 0 0-3.8zM14.5 4.5a8.5 8.5 0 0 1 0 15v-2a6.5 6.5 0 0 0 0-11z"/><path class="off" d="m15 9.4 1.4-1.4 2.1 2.1L20.6 8 22 9.4l-2.1 2.1 2.1 2.1-1.4 1.4-2.1-2.1-2.1 2.1L15 13.6l2.1-2.1z"/></svg></button>
+    </div>
   </div>
   <div id="speed" class="panel" hidden><strong>0</strong> km/h</div>
   <aside id="building-info" class="panel" aria-live="polite" hidden><strong></strong><span></span></aside>
-  <script type="module" src="web/viewer.js?v=16"></script>
+  <script type="module" src="web/viewer.js?v=18"></script>
 </body>
 </html>

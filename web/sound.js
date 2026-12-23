@@ -1,4 +1,5 @@
-// Sounds of driving the Terrano: diesel engine, rolling tyres, squeal and crashes. Computed here, without recordings.
+// Sounds of driving the Terrano: diesel engine, rolling tyres, squeal, horn and crashes. Computed here, without recordings.
+import { slipping } from './car.js';
 
 const IDLE = 800, REDLINE = 4200; // Turns of the engine per minute.
 const GEARS = [9, 17, 26, 36, 50]; // Speed in m/s at the red line in each gear.
@@ -13,14 +14,8 @@ export function rev(engine, speed, load, dt) {
   engine.rpm += (Math.max(IDLE + load*900, wheels()) - engine.rpm) * (1 - Math.exp(-9*dt));
 }
 
-/** How hard the tyres squeal, from 0 to 1: they slide sideways, brake hard or are locked by the handbrake. */
-export function squeal(car, handbrake) {
-  const pace = Math.abs(car.speed), swing = car.turn*1.225; // Half the wheelbase.
-  const rear = Math.abs(car.side + swing);
-  const front = Math.abs((car.side - swing)*Math.cos(car.steer) + car.speed*Math.sin(car.steer));
-  const sideways = Math.max((rear-1.5)/5, Math.min(.5, (front-1.2)/4));
-  return Math.min(1, Math.max(0, sideways, handbrake ? pace/12 : car.braking ? Math.min(.45, (pace-6)/20) : 0));
-}
+/** How hard the tyres squeal, from 0 to 1. */
+export const squeal = (car, handbrake) => Math.min(1, Math.max(...slipping(car, handbrake)));
 
 /** Sixteen cycles of a four-cylinder diesel. What rings past the end wraps round, so the loop has no seam. */
 export function engineLoop(rate) {
@@ -68,10 +63,19 @@ export function carSounds() {
   const motor = layer(buffer(engineLoop(rate)), { type: 'lowpass' });
   const road = layer(hiss, { type: 'lowpass' });
   const tyres = layer(hiss, { type: 'bandpass', frequency: 1000, Q: 9 });
+  // Two notes a third apart, like the pair of horns behind the grille.
+  const horn = new GainNode(context, { gain: 0 }), brass = new BiquadFilterNode(context, { type: 'lowpass', frequency: 2600 });
+  for (const frequency of [415, 523]) {
+    const note = new OscillatorNode(context, { type: 'sawtooth', frequency });
+    note.connect(brass);
+    note.start();
+  }
+  brass.connect(horn).connect(master);
   const set = (param, value) => param.setTargetAtTime(value, context.currentTime, .04);
 
   const engine = { rpm: IDLE, gear: 0 };
-  let active = false, lastCrash = 0;
+  let active = false, muted = false, lastCrash = 0;
+  const loudness = () => set(master.gain, active && !muted ? .8 : 0);
   const wake = () => { active && !document.hidden ? context.resume() : context.suspend(); };
   document.addEventListener('visibilitychange', wake);
   context.resume();
@@ -79,12 +83,17 @@ export function carSounds() {
   return {
     on(inCar) {
       active = inCar;
-      set(master.gain, active ? .8 : 0);
+      loudness();
       if (active) wake();
       else setTimeout(wake, 300); // Once it has faded out.
     },
+    mute(on) {
+      muted = on;
+      loudness();
+    },
     /** paved: whether the car is on asphalt or paving, where tyres squeal. */
-    update(car, { throttle, handbrake }, paved, dt) {
+    update(car, { throttle, handbrake, horn: pressed }, paved, dt) {
+      set(horn.gain, pressed ? .3 : 0);
       const load = throttle && !car.braking ? 1 : 0, pace = Math.hypot(car.speed, car.side);
       rev(engine, car.speed, load, dt);
       set(motor.pitch, engine.rpm/LOOP_RPM);
