@@ -4,18 +4,27 @@ import { MapControls } from 'three/addons/controls/MapControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OPEN_GROUND, buildTerrano, drive, solidMap, surfaceMap } from './car.js';
-import { daylightSky, sunlight, skyReflection, streetReflection, placeCarShadow, finishMaterial, poolTime } from './daylight.js';
+import { daylightSky, sunlight, skyReflection, streetReflection, placeCarShadow, finishMaterial, mirrorStreet, poolTime } from './daylight.js';
+import { sunShadows } from './shadows.js';
+import { boardGrain, leafCards, roundBark } from './bark.js';
 import { plantTrees } from './trees.js';
 import { addSwifts } from './swifts.js';
 import { streamTiles } from './tiles.js';
 import { atGate, cutBeam } from './gate.js';
 import { carSounds } from './sound.js';
 import { skidMarks } from './skids.js';
+import { tyreSmoke } from './smoke.js';
+import { fallingLeaves } from './leaves.js';
+import { growGrass } from './grass.js';
+import { TERRANO, startTraffic } from './traffic.js';
+import { drawRoadEdges } from './edges.js';
 import { cover, switchMode, track } from './stats.js';
 
 const canvas = document.querySelector('#map');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+// A large retina window gets slightly fewer pixels, so that there is room for the effects in web/ambient.js.
+const sharpness = () => Math.min(window.devicePixelRatio, 2, Math.sqrt(4000000/(innerWidth*innerHeight)));
+renderer.setPixelRatio(sharpness());
 renderer.setSize(innerWidth, innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -38,6 +47,7 @@ const views = new Map([
   ['store', [3, 115, -12, 7, 12]],
   ['cafe', [-107, 364, -15, 5, -5]],
   ['shelter', [-164, 115, 15, 5, 3]],
+  ['homes', [-60, 60, 0, 620, 420]], // Where the home front simulator (web/strike.js) opens.
 ]);
 // The comparison gallery links to these ground-level views. Aim at a point
 // on the façade so that slopes in the terrain are included in the pitch.
@@ -97,38 +107,26 @@ controls.enableDamping = true;
 controls.dampingFactor = .08;
 controls.update();
 
-const ambient = new THREE.HemisphereLight('#c3dbff', '#d1b797', 1.3);
+const ambient = new THREE.HemisphereLight('#cbdcf7', '#dcb98f', 1.3);
 scene.add(ambient);
-const sky = daylightSky();
+const sky = daylightSky(renderer);
 scene.add(sky);
 const reflection = skyReflection(renderer, sky);
 let streetEnvironment;
-const sun = new THREE.DirectionalLight('#ffebc9', 3.25);
+const sun = new THREE.DirectionalLight('#ffe2b4', 3.25);
 sun.position.copy(sunlight).multiplyScalar(1500);
-sun.castShadow = true;
-Object.assign(sun.shadow.camera, {left:-38, right:38, top:38, bottom:-38, near:.5, far:160});
-sun.shadow.camera.updateProjectionMatrix();
-sun.shadow.mapSize.set(2048,2048);
-sun.shadow.bias = -.00012;
-sun.shadow.normalBias = .026;
-sun.shadow.autoUpdate = false;
-scene.add(sun, sun.target);
+const shadows = sunShadows(scene, sun, sunlight, matchMedia('(pointer: coarse)').matches, () => [traffic?.group, car]);
 
 function updateSun() {
-  const focus = walking ? camera.position : controls.target;
-  const radius = walking ? 49 : Math.max(52,camera.position.distanceTo(focus)*.94);
-  sun.target.position.copy(focus).round();
-  sun.position.copy(sun.target.position).addScaledVector(sunlight,radius*2);
-  Object.assign(sun.shadow.camera,{left:-radius,right:radius,top:radius,bottom:-radius,far:radius*4});
-  sun.shadow.camera.updateProjectionMatrix();
-  sun.shadow.normalBias = Math.min(radius*.00055,.42);
-  sun.shadow.radius = walking ? 2.1 : 1.65;
-  sun.shadow.needsUpdate = true;
+  if (walking) return shadows.follow(camera.position, 40, 210, 1.9);
+  const radius = Math.max(52,camera.position.distanceTo(controls.target)*.94);
+  shadows.follow(controls.target, radius, radius*1.7, 1.65);
 }
 
-let heightAt = () => 0;
+let ground = () => 0, strike = null;
+const heightAt = (x, z) => ground(x, z) + (strike?.dig(x, z) ?? 0);
 const terrainReady = fetch('assets/terrain_height.json').then(response => response.json()).then(terrain => {
-  heightAt = (x, z) => {
+  ground = (x, z) => {
     const col = THREE.MathUtils.clamp((x + terrain.half_m) / terrain.step_m, 0, terrain.size - 1.001);
     const row = THREE.MathUtils.clamp((z + terrain.half_m) / terrain.step_m, 0, terrain.size - 1.001);
     const x0 = Math.floor(col), y0 = Math.floor(row), fx = col - x0, fy = row - y0;
@@ -136,8 +134,10 @@ const terrainReady = fetch('assets/terrain_height.json').then(response => respon
     const a = at(y0,x0), b = at(y0,x0+1), c = at(y0+1,x0), d = at(y0+1,x0+1);
     return fx+fy<=1 ? a+(b-a)*fx+(c-a)*fy : d+(c-d)*(1-fx)+(b-d)*(1-fy);
   };
+  return terrain;
 }).catch(error => console.warn('Terrain heights could not be loaded:', error));
 
+let buildings; // The same index, once the map is being set up.
 const buildingIndex = fetch('assets/building_index.json').then(r => r.json());
 const sourceNames = { survey: 'Emek Hefer BANTAL', OSM: 'OpenStreetMap', added: 'Mapped by eye' };
 const treePlaces = fetch('assets/trees.json').then(r => r.json());
@@ -170,6 +170,10 @@ canvas.addEventListener('pointerup', async e => {
   }
   pointer.set(2*e.clientX/innerWidth-1, 1-2*e.clientY/innerHeight);
   pick.setFromCamera(pointer,camera);
+  if (strike) {
+    const [spot] = pick.intersectObjects([...mappedMeshes, ...groundMeshes],false);
+    if (spot && strike.click(spot)) return;
+  }
   const [hit] = pick.intersectObjects(mappedMeshes,false);
   if (!hit) return;
   const records = hit.object.userData.records ?? (await buildingIndex)[hit.object.name];
@@ -179,6 +183,7 @@ canvas.addEventListener('pointerup', async e => {
   track('building_info', { building: `${source} ${id}` });
   const measured = method === 'BLDG_HT' || method === 'mapped height';
   info.querySelector('strong').textContent = height.toFixed(2) + ' m · ' + (measured ? 'Recorded height' : 'Estimated height');
+  info.querySelector('em').textContent = strike?.describe(entry, hit.object) ?? '';
   info.querySelector('span').textContent = [sourceNames[source] ?? source, year, id ? '#' + id : ''].filter(Boolean).join(' · ');
   info.hidden = false;
   info.style.left = Math.min(innerWidth-info.offsetWidth-12, e.clientX+10)+'px';
@@ -188,12 +193,29 @@ canvas.addEventListener('pointerup', async e => {
 controls.addEventListener('change',()=>{ info.hidden = true; });
 const movementRay = new THREE.Raycaster();
 const OBSTACLE = /^(building|greenhouse|parked_(paint|trim)|pylon_(steel|concrete)|water_bank|furniture_|street_(fixture|bark|cement|plaster|steel|yard_(bark|fence|plaster|fixture)))/;
+const grass = growGrass(renderer, matchMedia('(pointer: coarse)').matches);
+scene.add(grass.blades);
+let traffic; // Moving cars and people, once they have arrived.
+// The missile simulator has an address of its own (?game= is the old one), and the ordinary map never loads it.
+const touch = matchMedia('(pointer: coarse)').matches;
+if (/[?&](sim|game)=missile\b/.test(location.search)) {
+  const [{ missileSimulator }, plan] = await Promise.all([import('./strike.js'), fetch('assets/shelters.json').then(r => r.json())]);
+  strike = missileSimulator({ scene, camera, grass, plan, middle: () => controls.target, touch: matchMedia('(pointer: coarse)').matches, ground: (x, z) => ground(x, z),
+    shade: shadows.refresh, muted: () => muted, calm: () => reducedMotion.matches, aerial: () => !walking,
+    go: (place, ...view) => { (place === 'ruins' ? walks : views).set(place, view); visit(place); } });
+  terrainReady.then(terrain => { if (terrain) strike.terrain(terrain); });
+}
 let tiles; // Loads the small pieces near the camera, when the map is packaged for the web (scripts/build_site.mjs).
 
 /** Set up a mesh of the map, or of one of its tiles. */
 function addToMap(node) {
+  if (node.name.endsWith('_bark')) roundBark(node.geometry, !touch);
+  if (!touch && /^(building_wood|furniture_(wood|yard_items))$/.test(node.name)) boardGrain(node.geometry);
+  if (!touch && node.name.endsWith('_leaves')) leafCards(node.geometry);
+  grass.add(node);
   node.receiveShadow = true;
   finishMaterial(node, reflection);
+  strike?.add(node, node.userData.records ?? buildings[node.name]);
   if (/^(building|greenhouse)/.test(node.name)) mappedMeshes.push(node);
   if (!node.geometry.attributes.normal) {
     node.geometry.computeVertexNormals();
@@ -205,6 +227,7 @@ function addToMap(node) {
 }
 new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/kfar_monash.glb', async gltf => {
   await terrainReady;
+  buildings = await buildingIndex;
   scene.add(gltf.scene);
   gltf.scene.traverse(node => {
     if (!node.isMesh) return;
@@ -214,10 +237,11 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/kfar_monash.glb'
       // Keep the base terrain behind the fields and roads a few centimetres above it.
       Object.assign(node.material, {polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 8});
     }
-    if (node.material.map) node.material.map.anisotropy = 4;
+    if (node.material.map) node.material.map.anisotropy = touch ? 4 : 12;
     // Paint lies a few centimetres above the asphalt, too little for the depth buffer from afar.
     if (/^(road_paint|street_(yard_)?joint)/.test(node.name)) Object.assign(node.material, { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
   });
+  drawRoadEdges(renderer, gltf.scene, touch);
   beam = cutBeam(gltf.scene.getObjectByName('street_yard_trim'), heightAt);
   scene.add(beam);
   plantTrees(scene, gltf.scene, await treePlaces);
@@ -226,33 +250,52 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/kfar_monash.glb'
   streetEnvironment = streetReflection(renderer, gltf.scene, sky, sun, ambient, probe);
   for (const name of ["parked_paint", "parked_glass"]) {
     const material = gltf.scene.getObjectByName(name).material;
-    material.envMap = streetEnvironment;
-    material.roughness = name === "parked_glass" ? .095 : .25;
-    material.envMapIntensity = name === "parked_glass" ? 1.25 : .48;
+    material.envMap = reflection;
+    material.roughness = name === "parked_glass" ? .06 : .16;
+    material.envMapIntensity = name === "parked_glass" ? 1.5 : .85;
   }
   tiles = streamTiles(gltf.scene, heightAt, {
     add(meshes) {
       meshes.forEach(addToMap);
       solid?.add(meshes.filter(mesh => OBSTACLE.test(mesh.name)));
-      sun.shadow.needsUpdate = true;
+      shadows.refresh();
     },
     remove(meshes) {
+      meshes.forEach(grass.remove);
+      strike?.remove(meshes);
       for (const list of [mappedMeshes, solidBuildings]) list.splice(0, list.length, ...list.filter(mesh => !meshes.includes(mesh)));
-      sun.shadow.needsUpdate = true;
+      shadows.refresh();
     },
   });
-  visit(location.hash.slice(1), true);
+  const opening = location.hash.slice(1) || (strike ? 'homes' : '');
+  visit(opening, true);
+  // Ask for every shader at once. Drawing asks for them one by one and waits for each, which made the first visit slow.
+  // The place comes first, because the street has other lights than the air.
+  if (renderDetail) renderDetail.prepare(scene);
+  else renderer.compile(scene, camera);
   // The opening view is complete in the base. Other places may still lack large pieces.
-  if (location.hash) await tiles?.around(camera.position);
+  if (opening) await tiles?.around(camera.position);
   document.querySelector('#loading').classList.add('hidden');
   track('map_ready', { seconds: Math.round(performance.now()/1000) });
-  if (location.hash) return;
-  // The parked car arrives once the map is on screen.
+  strike?.ready();
+  // The other view has another kind of fog, so it needs every shader anew. Ask for those now, or the first step into the street freezes.
+  const { fog } = scene;
+  scene.fog = walking ? new THREE.Fog('#add9f9') : new THREE.FogExp2('#add9f9');
+  if (renderDetail) renderDetail.prepare(scene);
+  else renderer.compile(scene, camera);
+  scene.fog = fog;
+  // The parked car and the traffic arrive once the map is on screen.
   await new Promise(resolve => setTimeout(resolve));
-  await parkCar();
-  car.place(state, heightAt, lift, 0);
-  placeCarShadow(state);
-  sun.shadow.needsUpdate = true;
+  if (!opening) {
+    await parkCar();
+    car.place(state, heightAt, lift, 0);
+    placeCarShadow(state);
+    sun.shadow.needsUpdate = true;
+  }
+  if (strike) return; // The missile simulator keeps its streets empty.
+  const arriving = await startTraffic(gltf.scene, heightAt);
+  scene.add(arriving.group);
+  traffic = arriving;
 }, event => {
   if (!event.lengthComputable || !event.total) return;
   // The server may compress the file on the way, and then event.total is the smaller, compressed size.
@@ -265,7 +308,6 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/kfar_monash.glb'
 });
 
 const speedometer = document.querySelector('#speed');
-const touch = matchMedia('(pointer: coarse)').matches;
 const renderDetail = ambientDetail(renderer,camera,touch);
 let dragging = false;
 const keys = new Set();
@@ -304,7 +346,7 @@ function setWalking(active, inCar = false) {
   setLens();
   scene.fog = active ? new THREE.FogExp2('#add9f9', driving ? .0018 : .0022) : new THREE.Fog('#add9f9', 65, 1650);
   sun.intensity = active ? 5.05 : 4.65;
-  ambient.intensity = active ? 1.82 : 1.33;
+  ambient.intensity = active ? 2.35 : 1.5;
   renderer.toneMappingExposure = active ? 1.08 : 1.03;
   info.hidden = true;
   keys.clear();
@@ -449,8 +491,16 @@ const state = { ...carStart };
 let car = null, carReady = null;
 let beam, waited = 0; // Seconds since the car first came near the gate.
 let solid, lift, skids;
+const smoke = tyreSmoke();
+const leaves = fallingLeaves(touch);
+scene.add(leaves);
 async function prepareCar() {
   car = await buildTerrano(streetEnvironment);
+  car.traverse(({ material }) => {
+    if (!/^(paint|glass)$/.test(material?.name)) return;
+    material.envMap = reflection;
+    mirrorStreet(material);
+  });
   scene.add(car);
   const trees = await treePlaces;
   const trunks = Object.entries(trees).flatMap(([form, rows]) => form === 'bush' ? [] : rows.map(([x, , z]) => [x, z]));
@@ -463,7 +513,7 @@ async function prepareCar() {
   lift = surfaceMap(surfaces, heightAt);
   solid = solidMap(obstacles, trunks, heightAt);
   skids = skidMarks(heightAt, lift);
-  scene.add(skids);
+  scene.add(skids, smoke);
 }
 const parkCar = () => carReady ??= prepareCar().catch(error => {
   carReady = null; // The next click tries again.
@@ -484,6 +534,7 @@ async function enterCar() {
 }
 const focus = new THREE.Vector3();
 let chase = carStart.yaw; // Where the camera behind the car faces.
+let trailing = 0, jolt = 0; // The car's speed as the camera follows it, and how hard a knock still shakes it.
 function followCar(delta) {
   const held = (...codes) => Number(codes.some(code => keys.has(code)));
   // The beam does not stop the car, so it starts early enough for a fast one.
@@ -497,8 +548,9 @@ function followCar(delta) {
     horn: keys.has('KeyH'),
   };
   const paved = lift(state.x, state.z) > .04;
-  drive(state, input, delta, solid, paved ? 1 : OPEN_GROUND);
-  skids.follow(state, input.handbrake);
+  drive(state, input, delta, (x, z) => solid(x, z) || traffic?.solid(x, z), paved ? 1 : OPEN_GROUND);
+  smoke.tick(delta);
+  skids.follow(state, input.handbrake, (wheel, at, slip, paved) => smoke.raise(wheel, at, heightAt(at.x, at.z) + lift(at.x, at.z), state, slip, paved, delta));
   cover(Math.hypot(state.speed, state.side)*delta);
   sounds.update(state, input, paved, delta);
   car.place(state, heightAt, lift, delta);
@@ -511,11 +563,24 @@ function followCar(delta) {
   const heading = state.yaw + (state.speed > 3 ? Math.atan2(-state.side, state.speed)*.6 : 0);
   chase += Math.atan2(Math.sin(heading-chase), Math.cos(heading-chase)) * (1 - Math.exp(-6*delta));
   const around = chase + yaw, rise = THREE.MathUtils.clamp(.2-pitch, .06, 1.3);
-  const distance = 6.2 + Math.abs(state.speed)*.06;
+  // Speed opens the lens, and the car pulls away from the camera when it accelerates.
+  const calm = reducedMotion.matches, pace = Math.abs(state.speed);
+  trailing += (state.speed - trailing) * (1 - Math.exp(-2.5*delta));
+  jolt = Math.max(jolt*Math.exp(-7*delta), calm ? 0 : Math.min(.35, state.hit*.05));
+  if (!calm) {
+    setLens();
+    camera.fov += 17*THREE.MathUtils.smoothstep(pace, 4, 42);
+    camera.updateProjectionMatrix();
+  }
+  const distance = 6.2 + pace*(calm ? .06 : .02) + (calm ? 0 : THREE.MathUtils.clamp((state.speed-trailing)*.16, -1, 1.6));
   focus.set(state.x - 1.2*Math.sin(state.yaw), car.position.y + 1.25, state.z - 1.2*Math.cos(state.yaw));
   camera.position.set(Math.sin(around)*Math.cos(rise), Math.sin(rise), Math.cos(around)*Math.cos(rise)).multiplyScalar(distance).add(focus);
   camera.position.y = Math.max(camera.position.y, heightAt(camera.position.x, camera.position.z) + .6);
   camera.lookAt(focus);
+  // Rough ground and knocks shake the camera a little.
+  const shake = jolt + (calm || paved ? 0 : Math.min(.02, pace*.0012)), beat = clock.elapsedTime*31;
+  camera.position.y += shake*Math.sin(beat);
+  camera.rotateZ(shake*.12*Math.sin(beat*.73));
 }
 function walkFrom(event) {
   if (walking) return;
@@ -596,18 +661,36 @@ controls.addEventListener('start', () => {
 controls.addEventListener('end', () => { dragging = false; });
 
 let frameTime = 1/60;
-/** Draw fewer pixels on a phone that cannot keep up. */
+/** Draw fewer pixels on a phone or computer that cannot keep up. */
 function easeLoad(delta) {
   frameTime += (delta-frameTime)*.04;
-  if (frameTime < 1/28 || renderer.getPixelRatio() <= 1) return;
-  renderer.setPixelRatio(Math.max(1, renderer.getPixelRatio()-.25));
+  const sharp = renderer.getPixelRatio();
+  if (frameTime < (sharp > 1.3 ? 1/40 : 1/28) || sharp <= 1) return; // The finest pixels go first, a smooth picture matters more.
+  renderer.setPixelRatio(Math.max(1, sharp-.25));
   frameTime = 1/60; // Give the new size time to show its effect.
+}
+
+let trafficNear = false, shadeTime = 0;
+/** Cars and people give way to the Terrano, and to whoever walks in street view. */
+function moveTraffic(delta) {
+  if (!traffic) return;
+  const { x, z } = camera.position;
+  const player = walking && !driving ? { x, z, yaw, ahead: .3, behind: .3, half: .3 } : car && { ...TERRANO, x: state.x, z: state.z, yaw: state.yaw };
+  // Their shadows move with them, 60 times a second at most. From high up they are a few pixels long, so four times is enough.
+  const shaded = sun.shadow.camera.right, reach = touch ? Math.min(30, shaded) : shaded;
+  const moved = traffic.update(delta, sun.target.position, player, !reducedMotion.matches, reach);
+  shadeTime += delta;
+  if (moved && shadeTime > (shaded < 250 ? .015 : .25)) {
+    sun.shadow.needsUpdate = true;
+    shadeTime = 0;
+  }
+  trafficNear = traffic.near(camera.position, 70);
 }
 
 function render() {
   requestAnimationFrame(render);
   const delta = Math.min(clock.getDelta(), 0.05);
-  if (touch && document.querySelector('#loading.hidden')) easeLoad(delta);
+  if (document.querySelector('#loading.hidden')) easeLoad(delta);
   if (!reducedMotion.matches) poolTime.value += delta;
   if (driving) {
     followCar(delta);
@@ -623,14 +706,16 @@ function render() {
       movementRay.set(camera.position, move);
       movementRay.ray.origin.y -= .92;
       movementRay.far = distance + 0.65;
-      if (movementRay.intersectObjects(solidBuildings, false).length === 0) {
+      const ahead = distance + .45;
+      if (movementRay.intersectObjects(solidBuildings, false).every(hit => strike?.open(hit))
+        && !traffic?.solid(camera.position.x + move.x*ahead, camera.position.z + move.z*ahead)) {
         cover(distance);
         camera.position.x = THREE.MathUtils.clamp(camera.position.x + move.x * distance, -1290, 1290);
         camera.position.z = THREE.MathUtils.clamp(camera.position.z + move.z * distance, -1290, 1290);
       }
     }
     camera.position.y = heightAt(camera.position.x, camera.position.z) + 1.8;
-    if (camera.position.distanceTo(sun.target.position) > 10) updateSun();
+    if (camera.position.distanceTo(sun.target.position) > 6) updateSun();
   }
   if (!walking) {
     if (flight) fly(delta);
@@ -656,18 +741,24 @@ function render() {
   sky.material.uniforms.aerial.value = walking ? 0 : THREE.MathUtils.smoothstep(camera.position.y, 35, 620);
   if (!walking) {
     // Air between the eye and the far side of the village. Extend visibility as we climb.
-    scene.fog.near = 10 + .52 * camera.position.y;
-    scene.fog.far = 735 + 4.4 * camera.position.y;
+    scene.fog.near = 40 + 1.1 * camera.position.y;
+    scene.fog.far = 1500 + 5.5 * camera.position.y;
   }
-  tiles?.update(camera.position);
+  strike?.update(delta);
+  moveTraffic(delta);
+  tiles?.update(camera.position, trafficNear ? traffic.pictures : []);
+  grass.update(camera, walking);
   flySwifts(clock.elapsedTime, camera, !reducedMotion.matches);
   sky.position.copy(camera.position);
-  if (renderDetail) renderDetail(scene);
+  leaves.visible = walking && !reducedMotion.matches;
+  if (leaves.visible) leaves.update(delta, camera, heightAt(camera.position.x, camera.position.z));
+  if (renderDetail) renderDetail(scene, driving && !reducedMotion.matches ? focus : null);
   else renderer.render(scene, camera);
 }
 render();
 function fitScreen() {
   setLens();
+  renderer.setPixelRatio(Math.min(renderer.getPixelRatio(), sharpness()));
   renderer.setSize(innerWidth, innerHeight);
 }
 addEventListener('resize', fitScreen);

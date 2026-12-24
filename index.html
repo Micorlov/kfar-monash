@@ -57,6 +57,7 @@
     #mute[aria-pressed=true] .on, #mute[aria-pressed=false] .off { display:none; }
     :focus-visible { outline:3px solid #e08a2c; outline-offset:1px; }
     #building-info { pointer-events:none; padding:13px 16px; font-size:14px; max-width:calc(100vw - 24px); width:max-content; z-index:3; }
+    #building-info em { display:block; font-style:normal; }
     #building-info span { display:block; font-size:12px; color:#486257; margin-top:4px; }
     #speed { left:18px; bottom:30px; padding:8px 16px; font-size:13px; }
     #speed strong { font-size:30px; font-variant-numeric:tabular-nums; }
@@ -105,14 +106,25 @@
   <link rel="modulepreload" href="./node_modules/three/build/three.module.js">
   <link rel="modulepreload" href="./node_modules/three/build/three.core.js">
   <link rel="modulepreload" href="./web/ambient.js">
+  <link rel="modulepreload" href="./web/bark.js">
+  <link rel="modulepreload" href="./web/blast.js">
   <link rel="modulepreload" href="./web/car.js">
+  <link rel="modulepreload" href="./web/clouds.js">
+  <link rel="modulepreload" href="./web/contact.js">
   <link rel="modulepreload" href="./web/daylight.js">
+  <link rel="modulepreload" href="./web/edges.js">
   <link rel="modulepreload" href="./web/gate.js">
+  <link rel="modulepreload" href="./web/grass.js">
+  <link rel="modulepreload" href="./web/leaves.js">
+  <link rel="modulepreload" href="./web/shadows.js">
+  <link rel="modulepreload" href="./web/shelters.js">
   <link rel="modulepreload" href="./web/skids.js">
+  <link rel="modulepreload" href="./web/smoke.js">
   <link rel="modulepreload" href="./web/sound.js">
   <link rel="modulepreload" href="./web/stats.js">
   <link rel="modulepreload" href="./web/swifts.js">
   <link rel="modulepreload" href="./web/tiles.js">
+  <link rel="modulepreload" href="./web/traffic.js">
   <link rel="modulepreload" href="./web/trees.js">
   <link rel="modulepreload" href="./node_modules/three/examples/jsm/controls/MapControls.js">
   <link rel="modulepreload" href="./node_modules/three/examples/jsm/controls/OrbitControls.js">
@@ -124,7 +136,7 @@
   <link rel="preload" href="assets/kfar_monash.glb" as="fetch" crossorigin>
 </head>
 <body>
-  <div id="loading" data-bytes="15744532" role="status">Loading Kfar Monash…</div>
+  <div id="loading" data-bytes="16013184" role="status">Loading Kfar Monash…</div>
   <canvas id="map" aria-label="Interactive 3D map of Kfar Monash"></canvas>
   <details id="places" class="panel">
     <summary title="Explore Kfar Monash" aria-label="Explore Kfar Monash">
@@ -180,7 +192,7 @@
     </div>
   </div>
   <div id="speed" class="panel" hidden><strong>0</strong> km/h</div>
-  <aside id="building-info" class="panel" aria-live="polite" hidden><strong></strong><span></span></aside>
-  <script type="module" src="web/viewer.js?v=18"></script>
+  <aside id="building-info" class="panel" aria-live="polite" hidden><strong></strong><em></em><span></span></aside>
+  <script type="module" src="web/viewer.js?v=20"></script>
 </body>
 </html>

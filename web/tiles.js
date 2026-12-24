@@ -86,13 +86,14 @@ export function streamTiles(map, heightAt, { add, remove }) {
 
   const last = new THREE.Vector3(Infinity, 0, 0);
   let moved = true, checked = 0, waiting = false; // While the loading screen is up, large pieces go first.
-  function update(position) {
+  /** extra: names of pictures that something else near the camera needs, too. */
+  function update(position, extra = []) {
     const now = performance.now();
     if (!moved && position.distanceTo(last) < 4 && now-checked < 1000) return;
     moved = false;
     checked = now;
     last.copy(position);
-    const wanted = new Set(always);
+    const wanted = new Set([...always, ...extra]);
     for (const tile of tiles) {
       tile.distance = tile.box.distanceToPoint(position);
       if (tile.distance < SHARP) tile.textures.forEach(name => wanted.add(name));

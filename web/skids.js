@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { TRACK, WHEELBASE, slipping } from './car.js';
 
 const MAX = 1600, STEP = .22, HALF_TREAD = .1; // Marks kept, and the length and half width of one in metres.
-const RUBBER = [.012, .012, .013], EARTH = [.13, .075, .035];
+const RUBBER = [.012, .012, .013], EARTH = [.05, .03, .016];
 
 /** Marks as one mesh. Once all are in use, the oldest make way. */
 export function skidMarks(heightAt, lift) {
@@ -20,13 +20,14 @@ export function skidMarks(heightAt, lift) {
   const last = [null, null, null, null];
   let next = 0;
 
-  /** Call once a frame after the car has moved. */
-  mesh.follow = (car, handbrake) => {
+  /** Call once a frame after the car has moved. rolls hears of each wheel: its number, place, slip and whether it is on paving. */
+  mesh.follow = (car, handbrake, rolls) => {
     const s = Math.sin(car.yaw), c = Math.cos(car.yaw), [rear, front] = slipping(car, handbrake);
     last.forEach((from, i) => {
       const x = (i%2 ? 1 : -1)*TRACK/2, z = i < 2 ? 0 : -WHEELBASE;
       const at = { x: car.x + x*c + z*s, z: car.z - x*s + z*c };
       const paved = lift(at.x, at.z) > .04, slip = i < 2 ? rear : front;
+      rolls?.(i, at, slip, paved);
       if (slip < (paved ? .12 : .04)) { last[i] = null; return; }
       const dx = at.x-(from ?? at).x, dz = at.z-(from ?? at).z, length = Math.hypot(dx, dz);
       if (from && length < STEP) return;

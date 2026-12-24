@@ -204,8 +204,8 @@ export async function buildTerrano(envMap) {
   const finish = extra => ({ map, envMap, side: THREE.DoubleSide, shadowSide: THREE.BackSide, ...extra });
   const trim = new THREE.MeshStandardMaterial(finish({ roughness: .7, envMapIntensity: .35 }));
   const tail = new THREE.MeshStandardMaterial(finish({ roughness: .25, envMapIntensity: .35, emissiveMap: map, emissive: '#ffffff', emissiveIntensity: 0 }));
-  part('paint').material = new THREE.MeshPhysicalMaterial(finish({ roughness: .45, clearcoat: 1, clearcoatRoughness: .06, envMapIntensity: .3 }));
-  part('glass').material = new THREE.MeshStandardMaterial(finish({ roughness: .06, metalness: .3, envMapIntensity: .8 }));
+  part('paint').material = new THREE.MeshPhysicalMaterial(finish({ name: 'paint', roughness: .38, clearcoat: 1, clearcoatRoughness: .03, envMapIntensity: .95 }));
+  part('glass').material = new THREE.MeshStandardMaterial(finish({ name: 'glass', roughness: .04, metalness: .3, envMapIntensity: 1.3 }));
   part('trim').material = trim;
   part('tail').material = tail;
   model.traverse(node => { if (node.isMesh) node.castShadow = node.receiveShadow = true; });
