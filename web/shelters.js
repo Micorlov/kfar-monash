@@ -51,8 +51,8 @@ export function walkNetwork({ points, chains }) {
       });
       return { node, metres: Math.sqrt(best) };
     },
-    /** Metres from every point to the nearest of the starts [{ node, metres }], which start it is, and the way back to it. */
-    walk(starts, limit = Infinity) {
+    /** Metres from every point to the nearest of the starts [{ node, metres }], which start it is, and the way back to it. open(point): whether one can pass there. */
+    walk(starts, limit = Infinity, open = () => true) {
       const far = new Float64Array(points.length).fill(Infinity), by = new Int32Array(points.length).fill(-1), back = new Int32Array(points.length).fill(-1);
       const heap = [];
       const push = (d, node) => { // A binary heap: the nearest is always first.
@@ -81,7 +81,7 @@ export function walkNetwork({ points, chains }) {
         const [d, node] = pop();
         if (d > far[node]) continue;
         for (const [next, metres] of links[node]) {
-          if (d+metres >= far[next] || d+metres > limit) continue;
+          if (d+metres >= far[next] || d+metres > limit || !open(next)) continue;
           far[next] = d+metres;
           by[next] = by[node];
           back[next] = node;

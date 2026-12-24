@@ -1,9 +1,11 @@
 // The home front simulator, only at ?sim=missile. "Shelters" shows how long every home walks to a public shelter and where another
-// one helps most (web/shelters.js). "Missile impact" lands a missile anywhere and shows who survives (web/blast.js).
+// one helps most (web/shelters.js). "Missile impact" lands a missile anywhere and shows who survives (web/blast.js), and
+// where the rescue starts (web/rescue.js).
 // Nothing in the map is changed. The shaders hide, bend and stain what the blast wave has passed, so "Before" costs nothing.
 import * as THREE from 'three';
 import { CURVES, WARHEADS, pressure, survival } from './blast.js';
 import { grain, sunlight } from './daylight.js';
+import { CREW, ORDER, PUBLIC, access, streetNetwork, triage } from './rescue.js';
 import { LATE, LEAVE, PACES, WARNINGS, assign, averageRisk, bestPlace, counts as countsIn, lateness, minutes, readPlans, refuge, walkNetwork } from './shelters.js';
 
 export const COURT = { x: 47.75, z: 104.5 }; // Where it is aimed at first: the middle of the basketball court in leisure.py (COURTS), east and south.
@@ -355,6 +357,31 @@ function boom(rate) {
   });
 }
 
+/** Which gas cylinders go up, and when: two at each of the nearest damaged homes, for about a minute, never so close together that the light flickers. */
+export function gasPlan(homes, most = 12) {
+  let start = 1.5;
+  return homes.filter(({ home, hit }) => home && hit >= .32).sort((a, b) => a.away-b.away).slice(0, most)
+    .map((house, i) => ({ house, turn: i*.618%1 })).sort((a, b) => a.turn-b.turn)
+    .flatMap(({ house, turn }, i) => {
+      start += 2.4+3.4*(i*.382%1);
+      return [{ house, start, second: 0 }, { house, start: start+.65+.9*turn, second: 1 }];
+    });
+}
+const HISS = 1.4; // Seconds that a cylinder burns like a torch before it bursts.
+
+/** A gas cylinder: the hiss, a hard crack at HISS seconds, and the ringing steel. */
+function burst(rate) {
+  let low = 0, last = 0;
+  return Float32Array.from({ length: rate*4 }, (_, i) => {
+    const t = i/rate-HISS, noise = Math.random()*2-1, sharp = noise-last;
+    last = noise;
+    if (t < 0) return .16*sharp*(1+t/HISS)**.6;
+    low += (noise-low)*(.04+.5*Math.exp(-t*22));
+    const steel = [417, 1130, 1873, 2710].reduce((sum, pitch, n) => sum+Math.sin(2*Math.PI*pitch*t)*Math.exp(-t*(3+2.2*n)), 0);
+    return Math.tanh(4.5*low*Math.exp(-t*4.5) + 1.5*Math.sin(2*Math.PI*(46+70*Math.exp(-t*14))*t)*Math.exp(-t*4) + .13*steel)*.9;
+  });
+}
+
 /** Fire that crackles without end: a low roar with snaps in it. */
 function crackle(rate) {
   let low = 0, snap = 0;
@@ -442,6 +469,40 @@ function ashes(count, { clock }) {
   return points;
 }
 
+/** Where the gas is dangerous, drawn on the ground: red where a cylinder may still burst, and a white line that keeps everyone else out. */
+function dangerZone(places, ground) {
+  const xs = places.map(({ x }) => x), zs = places.map(({ z }) => z), edge = PUBLIC+8, cells = 60;
+  const x0 = Math.min(...xs)-edge, z0 = Math.min(...zs)-edge, wide = Math.max(...xs)+edge-x0, deep = Math.max(...zs)+edge-z0;
+  const geometry = new THREE.PlaneGeometry(1, 1, cells, cells), { position } = geometry.attributes;
+  for (let i = 0; i < position.count; i++) {
+    const x = x0+(position.getX(i)+.5)*wide, z = z0+(.5-position.getY(i))*deep;
+    position.setXYZ(i, x, ground(x, z)+.5, z);
+  }
+  const mesh = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
+    transparent: true, depthTest: false, side: THREE.DoubleSide, uniforms: { places: { value: places.map(({ x, z }) => new THREE.Vector3(x, z, 1)) } },
+    vertexShader: 'varying vec2 at; void main() { at = position.xz; gl_Position = projectionMatrix*viewMatrix*vec4(position,1.); }',
+    fragmentShader: `
+      uniform vec3 places[${places.length}]; // East, south, and whether its gas can still burst.
+      varying vec2 at;
+      void main() {
+        float live = 1e4, any = 1e4;
+        for (int i = 0; i < ${places.length}; i++) {
+          float d = distance(at,places[i].xy);
+          any = min(any,d);
+          if (places[i].z > .5) live = min(live,d);
+        }
+        float thin = max(.8,1.5*fwidth(any)), line = smoothstep(thin,0.,abs(any-${glsl(PUBLIC)})), red = smoothstep(thin,0.,abs(live-${glsl(CREW)}));
+        vec4 color = vec4(.86,.03,.03,live < ${glsl(CREW)} ? .2 : 0.);
+        color = mix(color,vec4(1.),line*.9);
+        gl_FragColor = mix(color,vec4(.95,.02,.02,1.),red);
+        #include <colorspace_fragment>
+      }`,
+  }));
+  mesh.renderOrder = 8;
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
 const STYLE = `
   #strike { right:calc(18px + env(safe-area-inset-right)); top:calc(16px + env(safe-area-inset-top)); width:min(310px,calc(100vw - 36px)); max-height:calc(100dvh - 32px); overflow:auto; padding:14px 16px; z-index:2; font-size:14px; line-height:1.4; }
   #loading:not(.hidden) ~ #strike { display:none; }
@@ -472,6 +533,12 @@ const STYLE = `
   #strike .acts { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
   #building-info em { white-space:pre-line; }
   #odds { position:fixed; inset:0; overflow:hidden; pointer-events:none; }
+  #strike .rescue { width:100%; margin-top:6px; background:#1d4ed8; color:#fff; }
+  #strike .rescue:hover { background:#1a43b8; }
+  #odds .rank { min-width:24px; padding:2px 6px; border:2px solid #fff; background:var(--tone); color:#fff; font-size:14px; text-align:center; }
+  #odds .rank.next { color:#231200; }
+  #odds .gather { padding:5px 10px; background:#1d4ed8; color:#fff; border-color:#fff; font-size:14px; }
+  #odds .gate { padding:4px 9px; background:#fff; color:#1d4ed8; border-color:#1d4ed8; }
   #odds .shelter { background:#1d4ed8; color:#fff; border-color:#fff; }
   #odds .shelter.planned { background:#7e22ce; border-style:dashed; }
   #odds .shelter.unsure { background:#5b6473; border-style:dashed; }
@@ -498,7 +565,8 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
   const smooth = THREE.MathUtils.smoothstep;
   const meshes = [], houses = new Map(), depths = new Map();
   let stage = 'ready', shown = true, debris = null, effects = null, hole = null, scar = null, context = null, shadowsDone = false;
-  let ash = null, after = null, bursts = [], quiet = false; // after: the sounds that go on. bursts: explosions that follow, { start, at }.
+  let ash = null, after = null, bursts = [], quiet = false; // after: the sounds that go on. bursts: gas cylinders that explode, { house, start, at, speed, lands, rest }.
+  let bottles = null, mission = null, zone = null; // mission: the rescue plan, worked out when it is first asked for. zone: the danger of gas on the map.
 
   // A part without an id goes by its number in the whole map: scripts/build_site.mjs adds it when it cuts the map into tiles.
   const keyOf = ([end, source, id, height, , , number = end], mesh) => id ? source+id : `${mesh.name}${height}/${number}`;
@@ -603,6 +671,31 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     const most = touch ? 5000 : 26000;
     return pieces.length <= most ? pieces : pieces.sort(() => Math.random()-.5).slice(0, most);
   }
+  /** Where a thrown thing is after so many seconds. */
+  const fly = (into, from, speed, t) => into.copy(from).addScaledVector(speed, t).setY(from.y+speed.y*t-4.9*t*t);
+
+  function cylinders() {
+    const shape = new THREE.LatheGeometry([[0, 0], [.18, .02], [.18, 1.02], [.1, 1.16], [.1, 1.3], [0, 1.3]].map(([x, y]) => new THREE.Vector2(x, y)), 14);
+    const mesh = new THREE.InstancedMesh(shape, new THREE.MeshStandardMaterial({ color: '#a9aeb0', roughness: .45, metalness: .5 }), bursts.length);
+    mesh.castShadow = true;
+    mesh.frustumCulled = false;
+    return mesh;
+  }
+  const lying = new THREE.Object3D();
+  /** Put every cylinder where it is now: at its wall, turning in the air, or on the ground. */
+  function throwCylinders() {
+    bursts.forEach(({ start, at, speed, lands, rest }, i) => {
+      const t = clock.value-start;
+      if (t < 0) lying.position.copy(at);
+      else if (t < lands) fly(lying.position, at, speed, t);
+      else lying.position.copy(rest);
+      lying.rotation.set(t < 0 ? 0 : t < lands ? t*(7+i%4) : Math.PI/2, 0, t < 0 ? 0 : i*1.7);
+      lying.updateMatrix();
+      bottles.setMatrixAt(i, lying.matrix);
+    });
+    bottles.instanceMatrix.needsUpdate = true;
+  }
+
   function clouds() {
     bursts = [];
     const list = [], y = blast.value.y, random = (low, high) => low+(high-low)*Math.random(), count = n => Math.round(n*(touch ? .4 : 1));
@@ -645,15 +738,35 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
       const { x, z } = house.centre;
       add(2, [x+random(-4, 4), ground(x, z)+random(.5, 1.5), z+random(-4, 4)], [random(-1, 1), random(.12, .3), random(-1, 1)], 3+i*.4+k*5, 15, 1.5, random(4, 6.5), .1, true);
     }
-    // Gas that goes up in three ruins, one after the other, when the worst seems to be over.
-    ruins.filter((_, i) => i%2 === 1).slice(0, 3).forEach((house, i) => {
-      const start = [4.2, 8.6, 14.8][i], at = new THREE.Vector3(house.centre.x, house.box.min.y+1.5, house.centre.z);
-      bursts.push({ start, at });
-      for (let k = 0; k < count(34); k++) {
-        const angle = random(0, 6.283), pace = random(1, 13), late = k%2;
-        add(late ? 2 : 1, at.toArray(), [Math.cos(angle)*pace, random(3, 21), Math.sin(angle)*pace], start+random(0, .15), late ? random(5, 9) : random(.6, 1.5), 1.2, late ? random(5, 9) : random(3, 6), 1.8);
-      }
-    });
+    // Gas cylinders at the walls of the damaged homes: a jet of flame, the burst, and the cylinder that flies off burning. Where they stand is an illustration.
+    for (const { house, start, second } of gasPlan([...houses.values()])) {
+      const { box, centre } = house, east = target.x-centre.x, south = target.z-centre.z, wide = Math.abs(east)*(box.max.z-box.min.z) > Math.abs(south)*(box.max.x-box.min.x);
+      const at = new THREE.Vector3( // Against the wall that faces the impact.
+        wide ? (east > 0 ? box.max.x+.35 : box.min.x-.35) : centre.x+second*.5, 0, wide ? centre.z+second*.5 : south > 0 ? box.max.z+.35 : box.min.z-.35);
+      at.y = ground(at.x, at.z);
+      const angle = random(0, 6.283), pace = second ? random(9, 17) : random(2, 7);
+      const speed = new THREE.Vector3(Math.cos(angle)*pace, second ? random(5, 9) : random(15, 23), Math.sin(angle)*pace), rest = new THREE.Vector3();
+      let lands = .1;
+      while (fly(rest, at, speed, lands).y > ground(rest.x, rest.z)) lands += .05;
+      rest.y = ground(rest.x, rest.z)+.19;
+      bursts.push({ house, start, at, speed, lands, rest });
+      const from = [at.x, at.y+1.2, at.z];
+      for (let k = 0; k < count(14); k++) add(1.2, from, [random(-.6, .6), random(7, 11), random(-.6, .6)], start-HISS*(1-k/count(14)), .4, .16, .75, 2);
+      // The fireball of 12 to 48 kg of gas is 13 to 21 m wide. It rolls up, turns black and leaves a column of smoke.
+      const size = second ? .8 : 1.1, spray = (n, look, wide, low, high, late, short, long, small, large, drag) => {
+        for (let k = 0; k < count(n); k++) {
+          const angle = random(0, 6.283), pace = wide*Math.sqrt(Math.random())*size;
+          add(look, from, [Math.cos(angle)*pace, random(low, high)*size, Math.sin(angle)*pace], start+random(0, late), random(short, long), small*size, random(.6, 1)*large*size, drag);
+        }
+      };
+      spray(16, 2, 9, 5, 15, .9, 8, 15, 2, 9, .75);
+      spray(14, 2, 24, 2, 16, .3, 3, 7, 2, 7, 2.4);
+      spray(26, 1.2, 26, 1, 24, .12, .7, 1.7, 2.2, 6.5, 2.6);
+      spray(18, 1.2, 9, 12, 25, .35, 1.4, 2.6, 2, 6, 1.1);
+      spray(7, 1, 20, 2, 22, .05, .35, .7, 1.6, 4, 2.6);
+      for (let t = 0; t < Math.min(lands, 4); t += touch ? .12 : .045) add(1.2, fly(p, at, speed, t).toArray(), [0, .6, 0], start+t, random(.4, .9), .7, random(.7, 1.5), 1);
+      for (let t = .1; t < Math.min(lands, 4); t += touch ? .3 : .15) add(2, fly(p, at, speed, t).toArray(), [0, .9, 0], start+t+.25, random(2, 4), .5, random(1.2, 2.4), 1);
+    }
     return puffs(list, { clock: uniforms.clock, strikeGrain: uniforms.strikeGrain });
   }
 
@@ -738,6 +851,26 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
   route.renderOrder = 9;
   route.visible = false;
   scene.add(route);
+  const onward = new THREE.Mesh(new THREE.BufferGeometry(), route.material.clone()); // From the gathering point to the first home.
+  onward.material.color.set('#ff7a1a');
+  onward.renderOrder = 9;
+  onward.visible = false;
+  scene.add(onward);
+  const streets = streetNetwork(plan);
+  const lay = (mesh, way, thick = .9) => {
+    mesh.geometry.dispose();
+    const line = way.map(([x, z]) => new THREE.Vector3(x, ground(x, z)+1, z));
+    mesh.geometry = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(line, false, 'catmullrom', .1), line.length*3, thick, 6);
+  };
+
+  function forgetRescue() {
+    mission = null;
+    if (!zone) return;
+    scene.remove(zone);
+    zone.geometry.dispose();
+    zone.material.dispose();
+    zone = null;
+  }
 
   /** Work out again who reaches what, after any change. */
   function replan() {
@@ -753,6 +886,7 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     assign(net, all, shelters.filter(counts), speed());
     risk = averageRisk(all, warning(), kg());
     stale = false;
+    forgetRescue();
     show();
   }
 
@@ -770,6 +904,17 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     },
     launch,
     view: paint,
+    rescue() { // The whole operation in one picture: the way in, the gathering point and the homes.
+      view = 'rescue';
+      shown = true;
+      apply();
+      show();
+      const { road } = mission, [x, z] = road ? streets.net.points[road.gate.node] : [target.x, target.z], long = Math.max(260, Math.hypot(x-target.x, z-target.z));
+      go('impact', (x+target.x)/2+(touch ? 0 : .17*long), (z+target.z)/2-(touch ? .5*long : 0), 0, // Clear of the panel.
+        long*(touch ? 1.7 : .95), long*(touch ? .9 : .6));
+    },
+    gather() { panel.open = !touch; go('impact', mission.road.gather.x, mission.road.gather.z, 30, 90, 90); },
+    site(place) { const { x, z } = mission.sites[place-1]; panel.open = !touch; go('impact', x, z, 25, 45, 45); },
     before() { shown = !shown; apply(); show(); },
     walk() { shown = true; view = ''; apply(); show(); panel.open = !touch; walk(); }, // On a phone the panel would cover the ruins.
     sound() { quiet = !quiet; show(); },
@@ -782,19 +927,21 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     again() {
       stage = 'ready';
       clock.value = -FALL;
+      forgetRescue();
+      bursts = [];
       view = '';
       shown = true;
       apply();
       after?.stop();
       after = null;
       dust.getAnimations().forEach(run => run.cancel());
-      for (const mesh of [debris, effects, hole, ash].filter(Boolean)) {
+      for (const mesh of [debris, effects, hole, bottles, ash].filter(Boolean)) {
         scene.remove(mesh);
         mesh.geometry.dispose();
         mesh.material.dispose();
         mesh.dispose?.();
       }
-      debris = effects = hole = ash = null;
+      debris = effects = hole = bottles = ash = null;
       show();
       if (!aerial()) above();
     },
@@ -837,7 +984,7 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
   function fate(house) {
     const { without, plan: protectedBy, inside } = odds(house), safe = house.home && refuge(house, warning());
     return `${levelOf(house.hit)?.name ?? 'No visible damage'} · ${Math.round(house.away)} m from the impact
-      Chance to survive: ${percent(without)}
+${view === 'rescue' && mission && house.home ? `      ${ORDER.find(({ id }) => id === house.order).name}${house.place ? `: number ${house.place}, ${outOf100(house.saved)} of every 100 people alive and unable to get out` : ''}\n` : ''}      Chance to survive: ${percent(without)}
       In a mamad: ${percent(inside)}${safe && safe.room === 'mamad' && !house.mamad ? `\n      In ${house.shelter.planned === undefined ? 'the public shelter they reach' : 'the planned shelter, which does not exist yet'}: ${percent(protectedBy)}` : ''}
       ${house.mamad ? 'This home has a mamad.' : verdict(without, inside)}`;
   }
@@ -879,20 +1026,72 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
       <div class="acts" style="margin-top:6px"><button data-act="aim" style="grid-column:1/-1">Target the middle of the view</button></div>
       <h3>Warhead</h3><div class="acts three">${WARHEADS.map((mass, i) => pressed('warhead', i, `${mass.toLocaleString('en')} kg`, i === plans.warhead)).join('')}</div>
       <small class="note">One ballistic missile that explodes on the ground, counted as so many kilograms of TNT.</small>`];
+    if (view === 'rescue' && mission) return rescuePage();
     const all = homes().map(odds), helped = homes().filter(house => !house.mamad).map(odds).filter(({ without, inside }) => inside-without >= .01 && inside >= .5).length, close = all.filter(({ inside }) => inside < .5).length;
     return [`<b>${helped}</b> ${helped === 1 ? 'home' : 'homes'} where a mamad would save lives.${close ? `<br><b>${close}</b> too close: even a mamad is not enough.` : ''}${planned() && `<br>“Plan” counts ${planned()}.`}`, `<table><thead><tr><th scope="col">Chance to survive</th><th scope="col">None</th><th scope="col">Plan</th><th scope="col">Mamad</th></tr></thead><tbody>${ODDS.map(level => `<tr>
         <td>${swatch(level.color)}${level.name}</td>${['without', 'plan', 'inside'].map(room => `<td>${all.filter(chances => oddsOf(chances[room]) === level).length}</td>`).join('')}</tr>`).join('')}</tbody></table>
+      <button class="rescue" data-act="rescue">Rescue: where to start</button>
       <h3>Chance to survive, on the map</h3><div class="acts three">${pressed('view', 'without', 'None', view === 'without')}${pressed('view', 'plan', 'Plan', view === 'plan')}${pressed('view', 'inside', 'Mamad', view === 'inside')}</div>
       <div class="acts three" style="margin-top:6px">${pressed('before', '', 'Before', !shown)}<button data-act="walk">Walk</button><button data-act="crater">Crater</button>
         <button data-act="air">From the air</button>${pressed('sound', '', 'Sound', !quiet)}<button data-act="again">New impact</button></div>
       <p>${kg().toLocaleString('en')} kg: a crater about ${Math.round(2*CRATER.radius*pit.value)} m wide and ${(CRATER.depth*pit.value).toFixed(1)} m deep.</p>
-      <small class="note">Numbers are homes. None: no protection. Plan: the shelters and mamads of the other page. Mamad: one in every home. Labels read “none → ${view === 'plan' ? 'plan' : 'mamad'}”. Click a building for its details. An estimate from published blast tables, not a prediction: fragments, fire and injuries are not counted. The size of the crater is typical, and where fires and later explosions start is an illustration.</small>`];
+      <small class="note">Numbers are homes. None: no protection. Plan: the shelters and mamads of the other page. Mamad: one in every home. Labels read “none → ${view === 'plan' ? 'plan' : 'mamad'}”. Click a building for its details. An estimate from published blast tables, not a prediction: fragments, fire and injuries are not counted. The size of the crater is typical, and where fires start and gas cylinders explode is an illustration.</small>`];
+  }
+
+  /** Whether a gas cylinder at this home can still burst. */
+  const alight = house => bursts.some(({ house: at, start }) => at === house && clock.value < start);
+  const waitingGas = () => new Set(bursts.filter(({ start }) => clock.value < start).map(({ house }) => house));
+  /** The rescue plan for this impact: { sites, total, road, clear }. */
+  function planRescue() {
+    const all = homes();
+    for (const house of all) {
+      const at = refuge(house, warning());
+      Object.assign(house, { x: house.centre.x, z: house.centre.z, alive: odds(house).plan, inside: at.x === house.at.x && at.z === house.at.z });
+    }
+    const { sites, total } = triage(all), gas = [...new Set(bursts.map(({ house }) => house))], rim = CRATER.rim*pit.value+6;
+    const fallen = [...houses.values()].filter(({ hit }) => hit >= .8);
+    const closed = (x, z) => Math.hypot(x-target.x, z-target.z) < rim || fallen.some(({ box }) => x > box.min.x-3 && x < box.max.x+3 && z > box.min.z-3 && z < box.max.z+3); // Rubble lies up to there.
+    const road = access(streets, { impact: target, gas, sites, closed });
+    const near = [target, ...gas], clear = all.filter(({ x, z, hit }) => hit < .55 && near.some(at => Math.hypot(at.x-x, at.z-z) < PUBLIC)).length;
+    return { sites, total, gas, road, clear };
+  }
+  /** The ways and the danger area of the rescue plan. */
+  function showRescue(on) {
+    const road = on ? mission.road : null;
+    onward.visible = Boolean(road?.on);
+    if (road) {
+      route.visible = road.way.length > 1;
+      route.material.color.set('#1d4ed8');
+      if (route.visible) lay(route, road.way, 1.3);
+      if (road.on) lay(onward, road.on, 1.3);
+    }
+    if (on && !zone && mission.gas.length) scene.add(zone = dangerZone(mission.gas, ground));
+    if (!zone) return;
+    zone.visible = on;
+    zone.material.uniforms.places.value.forEach((place, i) => { place.z = alight(mission.gas[i]) ? 1 : 0; });
+  }
+  const outOf100 = share => share < .005 ? 'under 1' : Math.round(share*100);
+  function rescuePage() {
+    const { sites, total, road, clear, gas } = mission, count = id => homes().filter(house => house.order === id).length, burning = waitingGas().size;
+    const wait = burning ? `<b>Wait outside the red area.</b> Gas can still explode at ${burning} ${burning === 1 ? 'home' : 'homes'}.` : gas.length ? '<b>Go in now.</b> The cylinders of this simulation have burst.' : '<b>Go in now.</b>';
+    return [sites.length ? `${wait}<br>Start at the <b>${count('first')}</b> red ${count('first') === 1 ? 'home' : 'homes'}: half of the people who can still be saved are there.` : 'No home has fallen in. Knock at the damaged ones and check.', `
+      <table>${ORDER.map(({ id, name, color }) => `<tr><td>${swatch(color)}${name}</td><td>${count(id)}</td></tr>`).join('')}</table>
+      ${road ? `<h3>Way in</h3><p>Come in by the <b>${road.gate.name.toLowerCase()}</b> from road 5711 and gather at the blue sign after ${Math.round(road.metres/10)*10} m. It is out of the smoke and at least ${PUBLIC} m from the impact and the gas.${road.on ? ` The orange line leads to home 1${road.last > 25 ? `; the last ${Math.round(road.last/5)*5} m are on foot, because the street is blocked or ends` : ''}.` : ''}${road.other ? '' : ' Do not use the other entrance: it is blocked or in danger.'}</p>
+      <div class="acts"><button data-act="gather">Gathering point</button><button data-act="site" data-value="1" ${sites.length ? '' : 'disabled'}>Home 1</button></div>`
+        : '<h3>Way in</h3><p><b>No street from outside is open.</b> Come on foot or across the fields.</p>'}
+      ${sites.length ? `<h3>Order of search</h3><small>Alive and unable to get out, of every 100 people inside</small>
+      ${sites.slice(0, 10).map(house => `<div class="place"><span><b>${house.place}</b> · ${Math.round(house.away)} m from the impact${house.mamad ? ' · mamad' : ''}${alight(house) ? ' · gas' : ''}</span><span>${outOf100(house.saved)} <button data-act="site" data-value="${house.place}" aria-label="Show home ${house.place}">Show</button></span></div>`).join('')}
+      <p>With four people in every home, about ${Math.max(1, Math.round(total*4))} are alive under the ruins of ${sites.length} homes.</p>` : ''}
+      <h3>Gas</h3><p>Red: crews wait ${CREW} m away until the gas has burst or its valve is closed. White line: clear everyone else out to ${PUBLIC} m, ${clear} more homes.</p>
+      <div class="acts" style="margin-top:6px"><button data-act="view" data-value="rescue">Back to the results</button><button data-act="rescue">Whole plan</button></div>
+      <small class="note">A simulation for planning, not an order: in a real event the commander on the spot decides, by who is known to be missing. Nobody knows here how many people are at home or where gas stands: treat every damaged home as if it had gas. Only homes are ranked. Check the kindergartens, public buildings and shelters too. Search order as in the UN guide for rescue teams: most people alive first. Shares of trapped people come from earthquakes (Coburn, Spence and Pomonis, 1992). The wind is from the west.</small>`];
   }
 
   /** Write the panel, colour the buildings and prepare the labels for what is shown now. */
   function show() {
     const active = document.activeElement?.closest?.('#strike [data-act]')?.dataset;
     for (const button of panel.querySelectorAll('.tabs button')) button.setAttribute('aria-pressed', button.dataset.value === tab);
+    if (view === 'rescue' && tab === 'impact' && stage === 'after' && !missing()) mission ??= planRescue();
     const [result, page] = tab === 'shelters' ? shelterPage() : impactPage();
     if (sum.innerHTML !== result) sum.innerHTML = result;
     text.innerHTML = page;
@@ -901,21 +1100,30 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
       (again || panel.contains(document.activeElement) || text.querySelector('[data-act=add]') || panel.querySelector('.tabs button'))?.focus?.({ preventScroll: true });
     }
     const reach = tab === 'shelters', ready = homes().length > 0 && !missing();
-    const after = !reach && stage === 'after' && shown && view;
-    survey.value = ready && (reach || after) ? 1 : 0;
+    const saving = !reach && stage === 'after' && shown && view === 'rescue', after = !reach && stage === 'after' && shown && view && !saving;
+    survey.value = ready && (reach || after || saving) ? 1 : 0;
     marks = [];
     if (survey.value) {
       const { data } = uniforms.paints.value.image, color = new THREE.Color();
       for (const house of houses.values()) {
         const chances = after && odds(house);
-        const tone = after ? oddsOf(chances[view]).color : !house.home ? '#c9ccc8' : house.mamad ? MAMAD : lateness(house.seconds, warning()).color;
+        const tone = saving ? (house.home ? ORDER.find(({ id }) => id === house.order).color : '#c9ccc8') : after ? oddsOf(chances[view]).color : !house.home ? '#c9ccc8' : house.mamad ? MAMAD : lateness(house.seconds, warning()).color;
         color.set(tone).toArray(data, house.number*4);
-        if (!house.home) continue;
+        if (!house.home || (saving && !house.place)) continue;
+        if (saving) {
+          marks.push({ key: house.key, words: `${house.place}${house.place <= 10 && alight(house) ? ' · gas' : ''}`, kind: `rank ${house.order}`, tone, rank: house.place, far: house.place <= 10, at: new THREE.Vector3(house.centre.x, house.box.max.y+4, house.centre.z) });
+          continue;
+        }
         const words = after ? (chances.without >= .985 ? percent(chances.without) : `${percent(chances.without)} → ${percent(chances[view === 'plan' ? 'plan' : 'inside'])}`).replaceAll('over ', '>').replaceAll('under ', '<')
           : house.mamad ? 'mamad' : minutes(house.seconds);
         marks.push({ key: house.key, words, tone, rank: after ? chances.without : house === chosen ? -1 : 2, far: after ? chances.without < .985 : house === chosen, at: new THREE.Vector3(house.centre.x, house.box.max.y+4, house.centre.z) });
       }
       uniforms.paints.value.needsUpdate = true;
+    }
+    if (saving && mission.road) {
+      const { gate, gather, other } = mission.road, stand = ({ x, z }) => new THREE.Vector3(x, ground(x, z)+7, z), place = ({ node }) => { const [x, z] = streets.net.points[node]; return { x, z }; };
+      marks.push({ key: 'gather', words: 'Gather here', kind: 'gather', rank: 0, far: true, at: stand(gather) }, { key: 'gate', words: `Way in: ${gate.name}`, kind: 'gate', rank: 0, far: true, at: stand(place(gate)) });
+      if (other) marks.push({ key: 'other', words: `Second way in: ${other.name}`, kind: 'gate', rank: 0, far: true, at: stand(place(other)) });
     }
     if (reach) for (const shelter of shelters) marks.push({ key: shelter.id, words: `${shelter.name}${counts(shelter) ? '' : ' ?'}`, kind: `shelter${shelter.planned === undefined ? '' : ' planned'}${counts(shelter) ? '' : ' unsure'}`, rank: 0, far: true, at: new THREE.Vector3(shelter.x, ground(shelter.x, shelter.z)+7, shelter.z) });
     marks.sort((a, b) => a.rank-b.rank);
@@ -926,11 +1134,8 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     const way = reach && chosen && !chosen.mamad && chosen.shelter ? [[chosen.centre.x, chosen.centre.z], ...chosen.way(), [chosen.shelter.x, chosen.shelter.z]] : null;
     route.visible = Boolean(way);
     if (way) route.material.color.set(chosen.shelter.planned === undefined ? '#1d4ed8' : '#7e22ce');
-    if (way) {
-      route.geometry.dispose();
-      const line = way.map(([x, z]) => new THREE.Vector3(x, ground(x, z)+1, z));
-      route.geometry = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(line, false, 'catmullrom', .1), line.length*3, .9, 6);
-    }
+    if (way) lay(route, way);
+    showRescue(saving);
   }
 
   const layer = Object.assign(document.createElement('div'), { id: 'odds', ariaHidden: 'true' });
@@ -951,7 +1156,8 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
       placed.push([x, y, half]);
       if (element.textContent !== words) element.textContent = words;
       if (element.className !== kind) element.className = kind;
-      style.borderColor = tone ?? '';
+      style.borderColor = kind.startsWith('rank') ? '' : tone ?? '';
+      style.setProperty('--tone', tone ?? '');
       style.transform = `translate(${x}px,${y}px) translate(-50%,-100%)`;
     }
   }
@@ -982,14 +1188,17 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     view = '';
     context ??= new AudioContext(); // During the click, or the browser keeps it silent.
     context.resume();
+    tape(boom);
+    tape(burst);
     for (const house of houses.values()) house.hit = null;
     judge();
     meshes.forEach(mark);
     debris = rubble(breakUp(), { clock, blast });
     effects = clouds();
     hole = crater();
+    bottles = cylinders();
     ash = calm() ? null : ashes(touch ? 260 : 900, { clock });
-    scene.add(debris, effects, hole, ...(ash ? [ash] : []));
+    scene.add(debris, effects, hole, bottles, ...(ash ? [ash] : []));
     stage = 'falling';
     panel.open = !touch; // On a phone the panel would cover the blast.
     clock.value = -FALL;
@@ -1002,7 +1211,7 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
   function apply() {
     const hit = shown && clock.value > 0;
     blast.value.w = hit ? clock.value*SOUND : 0;
-    for (const mesh of [debris, effects, hole, ash]) if (mesh) mesh.visible = hit;
+    for (const mesh of [debris, effects, hole, bottles, ash]) if (mesh) mesh.visible = hit;
     if (hit && !scar) grass.add(scar = bareGround());
     if (!hit && scar) {
       grass.remove(scar);
@@ -1024,12 +1233,19 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
 
   document.addEventListener('visibilitychange', () => { if (context) document.hidden ? context.suspend() : context.resume(); });
   const heard = () => !muted() && !quiet;
-  /** A bang at a place, some seconds late because sound is slower than light. */
-  function bang(at, loud, to = context.destination, rate = 1) {
+  const tapes = new Map(); // Each sound is computed once: it takes long enough to be seen as a pause.
+  function tape(make) {
+    if (!tapes.has(make)) {
+      const wave = make(context.sampleRate), buffer = context.createBuffer(1, wave.length, context.sampleRate);
+      buffer.copyToChannel(wave, 0);
+      tapes.set(make, buffer);
+    }
+    return tapes.get(make);
+  }
+  /** A sound from a place, some seconds late because sound is slower than light. */
+  function bang(make, at, loud, to = context.destination, playbackRate = 1) {
     if (!heard()) return;
-    const wave = boom(context.sampleRate), buffer = context.createBuffer(1, wave.length, context.sampleRate);
-    buffer.copyToChannel(wave, 0);
-    const source = new AudioBufferSourceNode(context, { buffer, playbackRate: rate }), away = camera.position.distanceTo(at);
+    const source = new AudioBufferSourceNode(context, { buffer: tape(make), playbackRate }), away = camera.position.distanceTo(at);
     source.connect(new GainNode(context, { gain: loud*THREE.MathUtils.clamp(1.1-away/900, .25, 1) })).connect(to);
     source.start(context.currentTime+away/SOUND);
   }
@@ -1121,7 +1337,7 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
       if (clock.value < 0) return;
       if (before < 0) {
         const away = camera.position.distanceTo(rocket.position);
-        bang(rocket.position, 1);
+        bang(boom, rocket.position, 1);
         after = aftermath(context, THREE.MathUtils.clamp(1.3-away/500, .15, 1));
         after.volume.value = 0;
         if (!calm()) {
@@ -1143,10 +1359,13 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
       const jolt = (since, strong, fade) => since < 0 || since > 5 ? 0 : strong*Math.exp(-since*fade);
       const since = clock.value-away/SOUND;
       let force = jolt(since, 40, 1.5)*Math.min(1, 160/away);
+      if (shown) throwCylinders();
       for (const { start, at } of bursts) {
-        if (before < start && clock.value >= start && shown && tab === 'impact') bang(at, .6, after?.ears, 1.35);
-        const far = camera.position.distanceTo(at);
-        force += jolt(clock.value-start-far/SOUND, 13, 2.4)*Math.min(1, 90/far);
+        const far = camera.position.distanceTo(at), passed = moment => before < moment && clock.value >= moment && shown && tab === 'impact';
+        if (passed(start-HISS)) bang(burst, at, .85, after?.ears);
+        if (passed(start) && !calm() && far < 160) flash.animate([{ opacity: .3*(1-far/160) }, { opacity: 0 }], { duration: 260, easing: 'ease-out' });
+        if (before < start && clock.value >= start && view === 'rescue') show(); // One danger less.
+        force += jolt(clock.value-start-far/SOUND, 15, 2.6)*Math.min(1, 70/far);
       }
       if (calm() || !shown || force < .3) force = 0;
       const real = shown && tab === 'impact';
