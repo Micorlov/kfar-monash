@@ -201,9 +201,14 @@ function damage(material, kind, uniforms, leafless) {
     const paint = isBuilding(kind) ? 'varying vec3 vPaint;\n' : ''; // The colour of the building in the view that is shown.
     shader.vertexShader = (paint && 'attribute float hit, number;\nuniform sampler2D paints;\n' + paint) + share
       + shader.vertexShader.replace('#include <begin_vertex>', VERTEX(kind) + (paint && '\nvPaint = texelFetch(paints,ivec2(int(number+.5),0),0).rgb;'));
-    shader.fragmentShader = 'uniform float survey;\n' + paint + share + shader.fragmentShader
+    shader.fragmentShader = 'uniform float survey, gloom;\n' + paint + share + shader.fragmentShader
       .replace(/void main\(\)\s*{/, start => start + GONE(kind).replaceAll('LEAFLESS', leafless));
-    if (!depth) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', STAIN(kind) + '\n#include <normal_fragment_begin>');
+    // Smoke between the houses takes the light and hides what is far. The sky has a material of its own and stays blue.
+    if (!depth) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', STAIN(kind) + '\n#include <normal_fragment_begin>')
+      .replace('#include <fog_fragment>', `#include <fog_fragment>
+        #ifdef USE_FOG
+          gl_FragColor.rgb = mix(gl_FragColor.rgb*(1.-.5*gloom),vec3(.075,.058,.045),gloom*(1.-exp(-.013*vFogDepth)));
+        #endif`);
   };
 }
 
@@ -350,6 +355,93 @@ function boom(rate) {
   });
 }
 
+/** Fire that crackles without end: a low roar with snaps in it. */
+function crackle(rate) {
+  let low = 0, snap = 0;
+  return Float32Array.from({ length: rate*5 }, (_, i) => {
+    const noise = Math.random()*2-1;
+    low += (noise-low)*.03;
+    if (Math.random() < 14/rate) snap = .25+.75*Math.random()**3;
+    snap *= .996;
+    return 1.6*low*(.8+.2*Math.sin(i/rate*2*Math.PI*.4)) + noise*snap*snap*.7;
+  });
+}
+
+/** What is heard after the bang: ringing ears, muffled hearing that slowly comes back, fire, a low drone and car alarms.
+    No air raid siren: someone nearby could take it for a real one. */
+function aftermath(context, near) {
+  const now = context.currentTime, out = new GainNode(context), running = [];
+  const ears = new BiquadFilterNode(context, { type: 'lowpass', frequency: 260 });
+  ears.frequency.setValueAtTime(260, now+2);
+  ears.frequency.exponentialRampToValueAtTime(9000, now+11);
+  ears.connect(out).connect(new DynamicsCompressorNode(context)).connect(context.destination);
+  const begin = (source, at, loud, rise, to = ears) => {
+    const gain = new GainNode(context, { gain: 0 });
+    gain.gain.setValueAtTime(0, now+at);
+    gain.gain.linearRampToValueAtTime(loud, now+at+rise);
+    source.connect(gain).connect(to);
+    source.start(now+at);
+    running.push(source);
+    return gain.gain;
+  };
+  for (const [frequency, loud] of [[3900, .035], [4370, .02]]) {
+    begin(new OscillatorNode(context, { frequency }), .3, loud*near, .25, out).setTargetAtTime(0, now+2.5, 3);
+  }
+  for (const frequency of [38, 40.7, 57]) begin(new OscillatorNode(context, { type: 'sawtooth', frequency }), 1.5, .07, 5, ears);
+  const flames = crackle(context.sampleRate), buffer = context.createBuffer(1, flames.length, context.sampleRate);
+  buffer.copyToChannel(flames, 0);
+  begin(new AudioBufferSourceNode(context, { buffer, loop: true }), 1, .5, 4);
+  // Two car alarms that go on and on somewhere behind the smoke.
+  for (const [at, high, low, pace, loud] of [[2.2, 1180, 860, .42, .04], [4.1, 1530, 1530, .27, .024]]) {
+    const horn = new OscillatorNode(context, { type: 'square', frequency: high }), gate = new GainNode(context, { gain: 1 });
+    for (let i = 0; i < 90; i++) {
+      horn.frequency.setValueAtTime(i%2 ? low : high, now+at+i*pace);
+      if (high === low) gate.gain.setValueAtTime(i%2, now+at+i*pace);
+    }
+    horn.connect(gate);
+    const gain = new GainNode(context, { gain: loud*(.4+.6*near) });
+    gate.connect(gain).connect(ears);
+    horn.start(now+at);
+    horn.stop(now+at+90*pace);
+    running.push(horn);
+  }
+  return { ears, volume: out.gain, stop() { running.forEach(source => source.stop()); out.disconnect(); } };
+}
+
+/** Ash that sinks and embers that climb around the camera, wherever it goes. */
+function ashes(count, { clock }) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(Array.from({ length: count*3 }, Math.random), 3));
+  geometry.setAttribute('kind', new THREE.Float32BufferAttribute(Array.from({ length: count }, (_, i) => i%5 ? 0 : 1), 1));
+  const points = new THREE.Points(geometry, new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, uniforms: { clock, tall: { value: 1000 } },
+    vertexShader: `
+      attribute float kind;
+      uniform float clock, tall;
+      varying vec2 what; // Ember or ash, and how clearly it shows.
+      void main() {
+        vec3 room = vec3(44.,24.,44.), at = position*room;
+        float own = fract(position.x*91.7+position.z*37.3);
+        at += clock*vec3(1.6,kind > .5 ? 1.5+1.5*own : -.7-.9*own,.6)+.6*sin(clock*(.7+own)+own*40.);
+        vec3 off = mod(at-cameraPosition,room)-.5*room;
+        vec4 seen = viewMatrix*vec4(cameraPosition+off,1.);
+        gl_Position = projectionMatrix*seen;
+        gl_PointSize = clamp((kind > .5 ? .035 : .05+.05*own)*tall/max(.6,-seen.z),1.5,11.);
+        what = vec2(kind,smoothstep(1.5,7.,clock)*smoothstep(22.,14.,length(off))*(kind > .5 ? .5+.5*sin(clock*(5.+9.*own)+own*60.) : 1.));
+      }`,
+    fragmentShader: `
+      varying vec2 what;
+      void main() {
+        float r = length(gl_PointCoord-.5)*2.;
+        gl_FragColor = vec4(what.x > .5 ? vec3(3.,.85,.12) : vec3(.13,.125,.12),smoothstep(1.,.4,r)*what.y*.85);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  }));
+  points.frustumCulled = false;
+  return points;
+}
+
 const STYLE = `
   #strike { right:calc(18px + env(safe-area-inset-right)); top:calc(16px + env(safe-area-inset-top)); width:min(310px,calc(100vw - 36px)); max-height:calc(100dvh - 32px); overflow:auto; padding:14px 16px; z-index:2; font-size:14px; line-height:1.4; }
   #loading:not(.hidden) ~ #strike { display:none; }
@@ -384,6 +476,9 @@ const STYLE = `
   #odds .shelter.planned { background:#7e22ce; border-style:dashed; }
   #odds .shelter.unsure { background:#5b6473; border-style:dashed; }
   #odds span { position:absolute; left:0; top:0; padding:2px 7px; border:2px solid; border-radius:8px; background:#fffffff0; color:#16251f; font-size:12px; font-weight:680; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  #dread, #dust { position:fixed; inset:0; opacity:0; pointer-events:none; }
+  #dread { background:radial-gradient(ellipse at 50% 42%,transparent 38%,rgba(16,8,3,.5) 78%,rgba(8,3,1,.86)); transition:opacity 1.5s; }
+  #dust { background:#1d140d; }
   #flash { position:fixed; inset:0; background:#fff6e2; opacity:0; pointer-events:none; z-index:1; }
   @media(max-width:750px) { #strike { top:calc(70px + env(safe-area-inset-top)); right:calc(10px + env(safe-area-inset-right)); width:min(270px,calc(100vw - 80px)); max-height:42dvh; font-size:13px; } }`;
 
@@ -395,14 +490,15 @@ const STYLE = `
 export function missileSimulator({ scene, camera, ground, shade, muted, calm, aerial, touch, grass, go, middle, plan }) {
   const target = { ...COURT };
   const uniforms = {
-    blast: { value: new THREE.Vector4(target.x, 0, target.z, 0) }, survey: { value: 0 }, clock: { value: -FALL }, pit: { value: 1 },
+    blast: { value: new THREE.Vector4(target.x, 0, target.z, 0) }, survey: { value: 0 }, clock: { value: -FALL }, pit: { value: 1 }, gloom: { value: 0 },
     strikeLand: { value: null }, landGrid: { value: new THREE.Vector4(1300, 20, 131, 0) }, strikeGrain: { value: grain },
     paints: { value: new THREE.DataTexture(new Float32Array(4*MOST).fill(.6), MOST, 1, THREE.RGBAFormat, THREE.FloatType) },
   };
-  const { blast, survey, clock, pit } = uniforms;
+  const { blast, survey, clock, pit, gloom } = uniforms;
   const smooth = THREE.MathUtils.smoothstep;
   const meshes = [], houses = new Map(), depths = new Map();
   let stage = 'ready', shown = true, debris = null, effects = null, hole = null, scar = null, context = null, shadowsDone = false;
+  let ash = null, after = null, bursts = [], quiet = false; // after: the sounds that go on. bursts: explosions that follow, { start, at }.
 
   // A part without an id goes by its number in the whole map: scripts/build_site.mjs adds it when it cuts the map into tiles.
   const keyOf = ([end, source, id, height, , , number = end], mesh) => id ? source+id : `${mesh.name}${height}/${number}`;
@@ -508,6 +604,7 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     return pieces.length <= most ? pieces : pieces.sort(() => Math.random()-.5).slice(0, most);
   }
   function clouds() {
+    bursts = [];
     const list = [], y = blast.value.y, random = (low, high) => low+(high-low)*Math.random(), count = n => Math.round(n*(touch ? .4 : 1));
     const add = (look, at, speed, start, life, small, large, drag, again) => list.push({ look, at, speed, start, life, small, large, drag, again });
     for (let i = 0; i < count(130); i++) { // The skirt of dust along the ground.
@@ -517,6 +614,10 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     for (let i = 0; i < count(110); i++) { // The column.
       const angle = random(0, 6.283), pace = random(0, 9);
       add(i%4 ? 0 : 2, [target.x, y+random(0, 4), target.z], [Math.cos(angle)*pace, random(12, 62), Math.sin(angle)*pace], random(.05, .7), random(8, 17), 3, random(9, 19), .85);
+    }
+    for (let i = 0; i < count(46); i++) { // Black smoke that keeps rising out of the crater and leans over the village.
+      const angle = random(0, 6.283), out = random(0, 4)*pit.value;
+      add(2, [target.x+Math.cos(angle)*out, y+1, target.z+Math.sin(angle)*out], [random(-.6, .6), random(4.2, 6.4)*pit.value, random(-.6, .6)], 2+i*24/count(46), 24, 3*pit.value, random(13, 21)*pit.value, .05, true);
     }
     for (let i = 0; i < count(60); i++) { // The fireball, drawn last to lie on top.
       const angle = random(0, 6.283), pace = random(4, 34);
@@ -532,7 +633,7 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
       for (let i = 0; i < count(12); i++) add(2, [x+random(-size, size), y+size, z+random(-size, size)], [random(-.5, .5), random(2.6, 4.2), random(-.5, .5)], start+1.5+i*1.35, 16.5, .8*size, random(4, 6.5)*size, .06, true);
       for (let i = 0; i < count(16); i++) add(1.2, [x+random(-1.2, 1.2)*size, y, z+random(-1.2, 1.2)*size], [0, random(1.8, 4.6)*size, 0], start+random(0, 1.3), random(.8, 1.6), 1.05*size, .3*size, .5, true);
     };
-    const most = touch ? 5 : 14, wide = ({ box }) => Math.min(1.9, Math.max(.8, Math.sqrt((box.max.x-box.min.x)*(box.max.z-box.min.z))/8));
+    const most = touch ? 6 : 20, wide = ({ box }) => Math.min(2.5, Math.max(1.1, Math.sqrt((box.max.x-box.min.x)*(box.max.z-box.min.z))/8));
     ruins.slice(0, most).forEach((house, i) => burn([house.centre.x, house.box.min.y+.8, house.centre.z], wide(house), 1+i*.7));
     [...houses.values()].filter(house => house.home && house.hit >= .32 && house.hit < .5).sort((h, k) => h.away-k.away).filter((_, i) => i%3 === 0).slice(0, most/3)
       .forEach((house, i) => burn([house.centre.x, house.box.max.y+.6, house.centre.z], .8*wide(house), 4+i*2));
@@ -540,6 +641,19 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
       const angle = i*2.4+.6, far = (CRATER.rim+2+i*3.2)*pit.value, x = target.x+Math.cos(angle)*far, z = target.z+Math.sin(angle)*far;
       burn([x, ground(x, z)+.2, z], random(.4, .75), 1+i*.3);
     }
+    for (const [i, house] of ruins.slice(0, touch ? 5 : 16).entries()) for (let k = 0; k < 3; k++) { // Smoke that creeps along the ground from the ruins.
+      const { x, z } = house.centre;
+      add(2, [x+random(-4, 4), ground(x, z)+random(.5, 1.5), z+random(-4, 4)], [random(-1, 1), random(.12, .3), random(-1, 1)], 3+i*.4+k*5, 15, 1.5, random(4, 6.5), .1, true);
+    }
+    // Gas that goes up in three ruins, one after the other, when the worst seems to be over.
+    ruins.filter((_, i) => i%2 === 1).slice(0, 3).forEach((house, i) => {
+      const start = [4.2, 8.6, 14.8][i], at = new THREE.Vector3(house.centre.x, house.box.min.y+1.5, house.centre.z);
+      bursts.push({ start, at });
+      for (let k = 0; k < count(34); k++) {
+        const angle = random(0, 6.283), pace = random(1, 13), late = k%2;
+        add(late ? 2 : 1, at.toArray(), [Math.cos(angle)*pace, random(3, 21), Math.sin(angle)*pace], start+random(0, .15), late ? random(5, 9) : random(.6, 1.5), 1.2, late ? random(5, 9) : random(3, 6), 1.8);
+      }
+    });
     return puffs(list, { clock: uniforms.clock, strikeGrain: uniforms.strikeGrain });
   }
 
@@ -598,6 +712,8 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
   const panel = Object.assign(document.createElement('details'), { id: 'strike', className: 'panel', open: true });
   panel.innerHTML = `<summary>Home front simulator</summary>
     <div class="acts tabs"><button data-act="tab" data-value="shelters">Shelters</button><button data-act="tab" data-value="impact">Missile impact</button></div><p class="sum" aria-live="polite"></p><div class="page"></div>`;
+  const dread = Object.assign(document.createElement('div'), { id: 'dread' }), dust = Object.assign(document.createElement('div'), { id: 'dust' });
+  document.querySelector('#map').after(dread, dust); // Under the buttons and labels.
   document.body.append(flash, panel);
   const text = panel.querySelector('.page'), sum = panel.querySelector('.sum');
   panel.addEventListener('click', event => {
@@ -656,6 +772,7 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     view: paint,
     before() { shown = !shown; apply(); show(); },
     walk() { shown = true; view = ''; apply(); show(); panel.open = !touch; walk(); }, // On a phone the panel would cover the ruins.
+    sound() { quiet = !quiet; show(); },
     air() { panel.open = !touch; above(); },
     aim() { aim(middle()); },
     warhead(value) { plans.warhead = Number(value); replan(); },
@@ -668,13 +785,16 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
       view = '';
       shown = true;
       apply();
-      for (const mesh of [debris, effects, hole]) {
+      after?.stop();
+      after = null;
+      dust.getAnimations().forEach(run => run.cancel());
+      for (const mesh of [debris, effects, hole, ash].filter(Boolean)) {
         scene.remove(mesh);
         mesh.geometry.dispose();
         mesh.material.dispose();
         mesh.dispose?.();
       }
-      debris = effects = hole = null;
+      debris = effects = hole = ash = null;
       show();
       if (!aerial()) above();
     },
@@ -753,7 +873,7 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
       <small class="note">Times start at the siren and include ${LEAVE} s to leave the home. People who are too late stay at home. ${plans.added.length ? 'A suggested place is a point on the road that the most homes reach in time: look for land beside it. ' : ''}The way follows streets and paths. How many people fit in a shelter is not known here. Check the warning time of your area with the Home Front Command, and follow its instructions in a real emergency.</small>`];
   }
   function impactPage() {
-    if (stage === 'falling') return ['Incoming…', ''];
+    if (stage === 'falling') return [clock.value < 0 ? 'Incoming…' : '<b>Impact.</b>', ''];
     if (missing()) return waiting();
     if (stage === 'ready') return ['<b>Click the map</b> to choose where the missile lands. The red target shows the spot.', `<button class="launch" data-act="launch" ${uniforms.strikeLand.value && meshes.length ? '' : 'disabled'}>Launch</button>
       <div class="acts" style="margin-top:6px"><button data-act="aim" style="grid-column:1/-1">Target the middle of the view</button></div>
@@ -762,11 +882,11 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     const all = homes().map(odds), helped = homes().filter(house => !house.mamad).map(odds).filter(({ without, inside }) => inside-without >= .01 && inside >= .5).length, close = all.filter(({ inside }) => inside < .5).length;
     return [`<b>${helped}</b> ${helped === 1 ? 'home' : 'homes'} where a mamad would save lives.${close ? `<br><b>${close}</b> too close: even a mamad is not enough.` : ''}${planned() && `<br>“Plan” counts ${planned()}.`}`, `<table><thead><tr><th scope="col">Chance to survive</th><th scope="col">None</th><th scope="col">Plan</th><th scope="col">Mamad</th></tr></thead><tbody>${ODDS.map(level => `<tr>
         <td>${swatch(level.color)}${level.name}</td>${['without', 'plan', 'inside'].map(room => `<td>${all.filter(chances => oddsOf(chances[room]) === level).length}</td>`).join('')}</tr>`).join('')}</tbody></table>
-      <div class="acts three">${pressed('view', 'without', 'None', view === 'without')}${pressed('view', 'plan', 'Plan', view === 'plan')}${pressed('view', 'inside', 'Mamad', view === 'inside')}</div>
+      <h3>Chance to survive, on the map</h3><div class="acts three">${pressed('view', 'without', 'None', view === 'without')}${pressed('view', 'plan', 'Plan', view === 'plan')}${pressed('view', 'inside', 'Mamad', view === 'inside')}</div>
       <div class="acts three" style="margin-top:6px">${pressed('before', '', 'Before', !shown)}<button data-act="walk">Walk</button><button data-act="crater">Crater</button>
-        <button data-act="air">From the air</button><button data-act="again" style="grid-column:span 2">New impact</button></div>
+        <button data-act="air">From the air</button>${pressed('sound', '', 'Sound', !quiet)}<button data-act="again">New impact</button></div>
       <p>${kg().toLocaleString('en')} kg: a crater about ${Math.round(2*CRATER.radius*pit.value)} m wide and ${(CRATER.depth*pit.value).toFixed(1)} m deep.</p>
-      <small class="note">Numbers are homes. None: no protection. Plan: the shelters and mamads of the other page. Mamad: one in every home. Labels read “none → ${view === 'plan' ? 'plan' : 'mamad'}”. Click a building for its details. An estimate from published blast tables, not a prediction: fragments, fire and injuries are not counted. The size of the crater is typical, and where the fires start is an illustration.</small>`];
+      <small class="note">Numbers are homes. None: no protection. Plan: the shelters and mamads of the other page. Mamad: one in every home. Labels read “none → ${view === 'plan' ? 'plan' : 'mamad'}”. Click a building for its details. An estimate from published blast tables, not a prediction: fragments, fire and injuries are not counted. The size of the crater is typical, and where fires and later explosions start is an illustration.</small>`];
   }
 
   /** Write the panel, colour the buildings and prepare the labels for what is shown now. */
@@ -836,17 +956,20 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     }
   }
 
-  /** Stand in front of a home that is badly damaged but not flat, where no other building is in the way. */
+  /** Stand at the edge of the crater, on the side from where most ruins are in view behind it, and outside every building. */
   function walk() {
-    const [house] = homes().sort((a, b) => Math.abs(a.hit-.65)-Math.abs(b.hit-.65));
-    const { x, z } = house.centre, size = house.box.getSize(new THREE.Vector3()), far = Math.hypot(size.x, size.z)/2+9;
+    const ruins = [...houses.values()].filter(house => house.hit >= .5), far = CRATER.rim*pit.value+6;
     const taken = (east, south) => [...houses.values()].some(({ box }) => east > box.min.x-1.2 && east < box.max.x+1.2 && south > box.min.z-1.2 && south < box.max.z+1.2);
-    const spots = Array.from({ length: 24 }, (_, i) => { // First from the side of the impact, then further and further around.
-      const angle = Math.atan2(target.x-x, target.z-z)+(i%2 ? 1 : -1)*Math.ceil(i/2)*Math.PI/12;
-      return [x+Math.sin(angle)*far, z+Math.cos(angle)*far, angle];
+    const spots = Array.from({ length: 36 }, (_, i) => {
+      const yaw = i*Math.PI/18, x = target.x+Math.sin(yaw)*far, z = target.z+Math.cos(yaw)*far;
+      const seen = ruins.reduce((sum, { centre }) => {
+        const east = centre.x-x, south = centre.z-z, away = Math.hypot(east, south);
+        return sum+(-(east*Math.sin(yaw)+south*Math.cos(yaw)) > .85*away && away > far ? 1/(away+20) : 0);
+      }, 0);
+      return { x, z, yaw, worth: seen-(taken(x, z) ? 10 : 0) };
     });
-    const [east, south, yaw] = spots.find(([e, s]) => !taken(e, s) && !taken(e+(x-e)*4/far, s+(z-s)*4/far) && Math.hypot(e-target.x, s-target.z) > CRATER.rim*pit.value) ?? spots[0];
-    go('ruins', east, south, yaw);
+    const { x, z, yaw } = spots.sort((a, b) => b.worth-a.worth)[0];
+    go('ruins', x, z, yaw);
   }
   function aim({ x, z }) {
     Object.assign(target, { x, z });
@@ -865,8 +988,10 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     debris = rubble(breakUp(), { clock, blast });
     effects = clouds();
     hole = crater();
-    scene.add(debris, effects, hole);
+    ash = calm() ? null : ashes(touch ? 260 : 900, { clock });
+    scene.add(debris, effects, hole, ...(ash ? [ash] : []));
     stage = 'falling';
+    panel.open = !touch; // On a phone the panel would cover the blast.
     clock.value = -FALL;
     shadowsDone = false;
     apply();
@@ -875,11 +1000,11 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
 
   /** Show the village before or after the blast. */
   function apply() {
-    const after = shown && clock.value > 0;
-    blast.value.w = after ? clock.value*SOUND : 0;
-    for (const mesh of [debris, effects, hole]) if (mesh) mesh.visible = after;
-    if (after && !scar) grass.add(scar = bareGround());
-    if (!after && scar) {
+    const hit = shown && clock.value > 0;
+    blast.value.w = hit ? clock.value*SOUND : 0;
+    for (const mesh of [debris, effects, hole, ash]) if (mesh) mesh.visible = hit;
+    if (hit && !scar) grass.add(scar = bareGround());
+    if (!hit && scar) {
       grass.remove(scar);
       scar = null;
     }
@@ -897,13 +1022,16 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     camera.quaternion.slerp(eye.quaternion, part);
   }
 
-  function bang() {
-    if (muted()) return;
+  document.addEventListener('visibilitychange', () => { if (context) document.hidden ? context.suspend() : context.resume(); });
+  const heard = () => !muted() && !quiet;
+  /** A bang at a place, some seconds late because sound is slower than light. */
+  function bang(at, loud, to = context.destination, rate = 1) {
+    if (!heard()) return;
     const wave = boom(context.sampleRate), buffer = context.createBuffer(1, wave.length, context.sampleRate);
     buffer.copyToChannel(wave, 0);
-    const source = new AudioBufferSourceNode(context, { buffer }), away = camera.position.distanceTo(rocket.position);
-    source.connect(new GainNode(context, { gain: THREE.MathUtils.clamp(1.1-away/900, .25, 1) })).connect(context.destination);
-    source.start(context.currentTime+away/SOUND); // Seen first, heard later.
+    const source = new AudioBufferSourceNode(context, { buffer, playbackRate: rate }), away = camera.position.distanceTo(at);
+    source.connect(new GainNode(context, { gain: loud*THREE.MathUtils.clamp(1.1-away/900, .25, 1) })).connect(to);
+    source.start(context.currentTime+away/SOUND);
   }
 
   return {
@@ -981,7 +1109,7 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     },
     update(delta) {
       if (stale) replan();
-      cross.visible = tab === 'impact' && (stage === 'ready' || stage === 'falling');
+      cross.visible = tab === 'impact' && clock.value < 0;
       cross.scale.setScalar(Math.max(1, camera.position.distanceTo(cross.position)/170));
       label();
       if (stage === 'ready') return;
@@ -992,9 +1120,16 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
       follow();
       if (clock.value < 0) return;
       if (before < 0) {
-        bang();
-        if (!calm()) flash.animate([{ opacity: .95 }, { opacity: 0 }], { duration: 900, easing: 'ease-out' });
+        const away = camera.position.distanceTo(rocket.position);
+        bang(rocket.position, 1);
+        after = aftermath(context, THREE.MathUtils.clamp(1.3-away/500, .15, 1));
+        after.volume.value = 0;
+        if (!calm()) {
+          flash.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 1300, easing: 'ease-out' });
+          dust.animate([{ opacity: 0 }, { opacity: .62, offset: .08 }, { opacity: 0 }], { duration: 7000, delay: 1000*away/SOUND+500, easing: 'ease-out' }); // The dust comes with the wave and takes the daylight.
+        }
         apply();
+        show();
       }
       if (shown) blast.value.w = clock.value*SOUND;
       const reach = clock.value*SOUND, away = camera.position.distanceTo(rocket.position);
@@ -1005,12 +1140,29 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
       if (!shadowsDone) shade();
       shadowsDone = clock.value > 3;
       // The picture shakes when the wave reaches the camera. A shifted view leaves the camera itself where it is.
-      const since = clock.value-away/SOUND, force = calm() || since < 0 || since > 1.6 ? 0 : 26*Math.exp(-since*3)*Math.min(1, 160/away);
+      const jolt = (since, strong, fade) => since < 0 || since > 5 ? 0 : strong*Math.exp(-since*fade);
+      const since = clock.value-away/SOUND;
+      let force = jolt(since, 40, 1.5)*Math.min(1, 160/away);
+      for (const { start, at } of bursts) {
+        if (before < start && clock.value >= start && shown && tab === 'impact') bang(at, .6, after?.ears, 1.35);
+        const far = camera.position.distanceTo(at);
+        force += jolt(clock.value-start-far/SOUND, 13, 2.4)*Math.min(1, 90/far);
+      }
+      if (calm() || !shown || force < .3) force = 0;
+      const real = shown && tab === 'impact';
+      const dark = real && !view ? (aerial() ? .3 : .85)*smooth(clock.value, .2, 4) : 0;
+      gloom.value += (dark-gloom.value)*Math.min(1, delta*3);
+      dread.style.opacity = real && !view ? 1 : 0; // The colours of the survey must stay readable.
+      if (ash) {
+        ash.visible = real && !view;
+        ash.material.uniforms.tall.value = innerHeight*devicePixelRatio;
+      }
+      after?.volume.setTargetAtTime(real && heard() ? 1 : 0, context.currentTime, .15);
       if (force) camera.setViewOffset(innerWidth, innerHeight, force*Math.sin(since*61), force*Math.sin(since*47+1), innerWidth, innerHeight);
       else if (camera.view?.enabled) camera.clearViewOffset();
-      if (stage === 'falling' && clock.value > 6) {
-        stage = 'after';
-        view = 'without';
+      if (stage === 'falling' && clock.value > 9) {
+        if (aerial()) panel.open = true;
+        stage = 'after'; // The ruins keep their real colours until one of the buttons is pressed.
         show();
       }
     },
