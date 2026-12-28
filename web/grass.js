@@ -108,7 +108,7 @@ function field(count, size, near, far, uniforms) {
       transformed.y += along*tall*(1.-.3*length(way*lean+wind)) + max(0.,blade.y-1.)*(.05+away*.0012)*step(.001,tall);
       rise = blade.y;
       bloom = vec2(blade.x,blade.y-1.6)*1.5;
-      vec3 fresh = mix(vec3(.105,.205,.034),vec3(.215,.315,.062),spot.w);
+      vec3 fresh = mix(vec3(.105,.205,.034),vec3(.185,.305,.066),spot.w);
       vec3 straw = mix(vec3(.36,.29,.135),vec3(.54,.45,.235),spot.w);
       tone = mix(fresh,straw,lawn*.12*spot.z+(wild+earth)*clamp(dry*1.15+.35*(chance-.5),0.,1.));
       petal = mix(vec3(.95,.72,.03),vec3(.9,.88,.8),step(.7,texture2D(grain,p*.9).r));
@@ -124,7 +124,8 @@ function field(count, size, near, far, uniforms) {
       .replace('#include <lights_fragment_end>', `
         #include <lights_fragment_end>
         float into = pow(max(0.,-dot(geometryViewDir,directionalLights[0].direction)),3.);
-        reflectedLight.directDiffuse += diffuseColor.rgb*vec3(.5,.55,.16)*directLight.color*into*.75;`)
+        reflectedLight.indirectDiffuse *= vec3(.98,1.04,.66); // The light of the sky reaches a blade by way of its green neighbours.
+        reflectedLight.directDiffuse += diffuseColor.rgb*vec3(.36,.52,.15)*directLight.color*into*.75;`)
       // Lit like the ground it stands on, from both sides.
       .replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal;');
   };

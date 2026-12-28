@@ -12,6 +12,7 @@ export const COURT = { x: 47.75, z: 104.5 }; // Where it is aimed at first: the 
 const CRATER = { radius: 6, depth: 2.3, rim: 10.5 }; // Metres, for 500 kg: a typical size and not a calculation. It grows with the cube root of the charge, as the blast does.
 const SOUND = 340; // Metres per second. shortcut: the wave starts faster than sound near the blast, which no one can see here.
 const MOST = 4096; // Buildings with a colour of their own. The map has about 1,700.
+const BURNS = 26, LAST = 80; // Seconds until a burning tree is black, and the latest second at which one may catch fire.
 const FALL = 3.4; // Seconds in which the missile is seen coming down.
 
 // Pressure in kPa and the damage it does, from 0 to 1. Close to NOAA's table: 5 kPa minor damage to houses,
@@ -86,7 +87,7 @@ export function kindOf(name) {
   if (/^building_(roof_|solar)/.test(name)) return 'roof';
   if (/^(building|greenhouse)/.test(name)) return 'wall';
   if (/^(tree_|field_crops|water_reeds)|(leaves|petals|bark)$|^street_grass$/.test(name)) return 'plant';
-  if (/^(parked_|furniture_|pylon_|leisure_net|landmark_|entrance_|youth_|kindergarten_|street_(name_signs|fixture|decor|steel|trim|cement|wire|yard_(steel|signs|fence|hardware|trim|decor|house_sign|flags|fixture|wire|cement)))/.test(name)) return 'thing';
+  if (/^(parked_|furniture_|pylon_|leisure_net|landmark_|entrance_|youth_|kindergarten_|street_(name_signs|fixture|decor|steel|trim|cement|wire|yard_(steel|signs|fence|hardware|trim|decor|house|flags|fixture|wire|cement)))/.test(name)) return 'thing';
   return 'ground';
 }
 const isBuilding = kind => ['glass', 'roof', 'wall'].includes(kind);
@@ -136,6 +137,12 @@ const VERTEX = kind => `
 
 /** Leave out what the blast took away. */
 const GONE = kind => `
+  ${kind === 'plant' ? `
+    // How far a burning tree is gone here, from 0 to 1: where it stands, and when it caught fire.
+    vec2 heat = blast.w > 0. ? textureLod(scorch,(struck.xz-blast.xz)/(2.*scorchReach)+.5,0.).rg : vec2(0.);
+    float charred = smoothstep(.05,.45,heat.r)*smoothstep(0.,${glsl(BURNS)},clock-heat.g*${glsl(LAST)});
+    if (LEAFLESS > 0. && lump(struck,.45) < .75*charred) discard;
+  ` : ''}
   float ragged = .58*lump(struck,2.9)+.29*lump(struck.zxy,.5)+.13*lump(struck,.15);
   float above = struck.y-landAt(struck.xz);
   ${kind === 'ground' ? `
@@ -161,6 +168,9 @@ const STAIN = kind => `{
     if (vHit > .06 && lump(struck,1.7) < .2+(vHit-.06)*4.5) {
       float shard = smoothstep(.70,.74,lump(struck,.34));
       diffuseColor.rgb = mix(vec3(.012,.013,.015),diffuseColor.rgb*.8,shard);
+      #ifdef ROOM_BEHIND
+        room_ *= mix(.08,.8,shard); // The room of rooms.js, dark with dust.
+      #endif
     }
   ` : kind === 'roof' ? `
     // Where tiles are gone the battens and the dark space under them show.
@@ -174,11 +184,12 @@ const STAIN = kind => `{
     diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.36,.34,.31)*(.65+.5*speck),smoothstep(.42,.36,ragged)*smoothstep(.32,.5,vHit));
   ` : kind === 'plant' ? `
     diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.15,.12,.085),.75*smoothstep(.4,.8,near));
+    diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.022,.019,.017)*(.6+speck),.95*charred);
   ` : kind === 'thing' ? `
     diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.05,.043,.038)*(.6+speck),.88*smoothstep(.6,.9,near+.2*(patchy-.5)));
   ` : ''}
   // Dust settles on everything around, and soot nearest to the crater.
-  float film = smoothstep(.25,.85,near+.28*(patchy-.5));
+  float film = smoothstep(.25,.85,near+.28*(patchy-.5))${kind === 'plant' ? '*(1.-.9*charred)' : ''};
   diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.40,.36,.31)*(.62+.6*speck),film*${kind === 'ground' ? '.78' : '.45'});
   float reach = distance(struck.xz,blast.xz);
   if (blast.w > 0. && reach < 60.*pit) {
@@ -189,7 +200,12 @@ const STAIN = kind => `{
   }
   ${isBuilding(kind) ? `
     if (vHit > .5 && !gl_FrontFacing) diffuseColor.rgb = vec3(.23,.21,.19)*(.45+.7*patchy); // The inside of a room.
-    if (survey > .5) diffuseColor.rgb = mix(diffuseColor.rgb,vPaint,.86);
+    if (survey > .5) {
+      diffuseColor.rgb = mix(diffuseColor.rgb,vPaint,.86);
+      #ifdef ROOM_BEHIND
+        room_ *= .14;
+      #endif
+    }
   ` : 'if (survey > .5) diffuseColor.rgb = mix(diffuseColor.rgb,vec3(dot(diffuseColor.rgb,vec3(.33))),.75);'}
 }`;
 /** Add the damage to a material, on top of what daylight.js has done to it. */
@@ -199,7 +215,7 @@ function damage(material, kind, uniforms, leafless) {
   material.onBeforeCompile = (shader, renderer) => {
     compile.call(material, shader, renderer);
     Object.assign(shader.uniforms, uniforms);
-    const share = SHARED + '\n';
+    const share = SHARED + '\n' + (kind === 'plant' ? 'uniform sampler2D scorch;\nuniform float scorchReach, clock;\n' : '');
     const paint = isBuilding(kind) ? 'varying vec3 vPaint;\n' : ''; // The colour of the building in the view that is shown.
     shader.vertexShader = (paint && 'attribute float hit, number;\nuniform sampler2D paints;\n' + paint) + share
       + shader.vertexShader.replace('#include <begin_vertex>', VERTEX(kind) + (paint && '\nvPaint = texelFetch(paints,ivec2(int(number+.5),0),0).rgb;'));
@@ -278,7 +294,8 @@ function puffs(list, uniforms) {
         vec3 at = origin+speed*(1.-exp(-look.z*age))/look.z;
         at.xz += vec2(1.1,.35)*age*(look.x > 1.5 ? 1.6 : .8); // A light wind from the west.
         vec4 seen = viewMatrix*vec4(at,1.);
-        seen.xy += position.xy*mix(life.z,life.w,pow(clamp(a,0.,1.),.45));
+        bool tongue = look.x > 1.25 && look.x < 1.5; // Tall and narrow, and it stands on what burns.
+        seen.xy += (tongue ? vec2(position.x*.62,position.y*1.5+1.1) : position.xy)*mix(life.z,life.w,pow(clamp(a,0.,1.),.45));
         gl_Position = age > 0. && a < 1. ? projectionMatrix*seen : vec4(2.,2.,2.,1.);
       }`,
     fragmentShader: `
@@ -296,6 +313,13 @@ function puffs(list, uniforms) {
           size *= .5;
         }
         float body = smoothstep(1.,.35,r+(n-.47)*1.5);
+        bool tongue = puff.x > 1.25 && puff.x < 1.5;
+        if (tongue) {
+          float up = st.y*.5+.5; // Round at the foot, a flickering point at the top.
+          vec2 lick = vec2((st.x+(n-.47)*1.6*up)/mix(1.,.12,up*up),(st.y+.25)*(st.y < -.25 ? 1.33 : .8));
+          r = length(lick)+(n-.47)*.7;
+          body = smoothstep(1.,.45,r);
+        }
         vec3 bulge = normalize(vec3(st+(n-.5)*.9,.75));
         float lit = .5+.5*dot(bulge,normalize(mat3(viewMatrix)*sun));
         vec3 color = mix(vec3(.21,.19,.175),vec3(.66,.60,.52),lit)*(.72+.55*n);
@@ -311,6 +335,7 @@ function puffs(list, uniforms) {
             color *= vec3(.34,.27,.2);
             alpha *= .75;
           }
+          if (tongue) color *= vec3(1.15,.8,.6);
         }
         gl_FragColor = vec4(color,alpha);
         #include <tonemapping_fragment>
@@ -345,6 +370,25 @@ function missile() {
   return group;
 }
 
+const LEAD = FALL+2.6; // Seconds of the dive before the bang. Longer than the fall, because far away the bang is heard later.
+
+/** The missile that dives at its target: a whistle that drops in pitch as it comes, over the roar of the engine and the air.
+    It does not go up and down, so nobody can take it for a siren. */
+export function dive(rate) {
+  let phase = 0, drift = 0, low = 0, slow = 0, breath = 0;
+  return Float32Array.from({ length: Math.round(rate*(LEAD+.5)) }, (_, i) => { // Half a second to spare, cut off by the bang.
+    const left = Math.max(0, LEAD-i/rate), near = 1/(1+left), noise = Math.random()*2-1;
+    const pitch = 700+2300*left/(left+.9), step = 2*Math.PI*pitch/rate;
+    drift += (noise-drift)*.0015;
+    phase += step*(1+.5*drift);
+    slow += step*breath; // Noise that sings at the pitch of the whistle.
+    breath += step*(noise-slow-.12*breath);
+    low += (noise-low)*(.015+.2*near);
+    const whistle = Math.sin(phase)+.3*Math.sin(2.01*phase)+.22*Math.sin(1.48*phase);
+    return Math.tanh(near*(.6*whistle*(1+6*drift)+.16*breath+(1.2+2.6*near)*low))*.9;
+  });
+}
+
 /** The bang and the rumble after it, then falling glass. Computed here, like the sounds in sound.js. */
 function boom(rate) {
   let low = 0, lower = 0;
@@ -366,6 +410,19 @@ export function gasPlan(homes, most = 12) {
       start += 2.4+3.4*(i*.382%1);
       return [{ house, start, second: 0 }, { house, start: start+.65+.9*turn, second: 1 }];
     });
+}
+
+/** Which trees catch fire, and when: the fire spreads from the places that burn, a metre a second. A real one is slower. */
+export function treeFires(trees, fires, most) {
+  const caught = trees.flatMap(tree => {
+    const start = Math.min(...fires.map(({ x, z, start, reach }) => {
+      const gap = Math.hypot(tree.x-x, tree.z-z);
+      return gap < reach ? start+gap : Infinity;
+    }));
+    return start < LAST ? [{ tree, start }] : [];
+  }).sort((a, b) => a.start-b.start);
+  // Spread over all of them, so that they do not all burn in one place.
+  return caught.length <= most ? caught : Array.from({ length: most }, (_, i) => caught[Math.floor(i*caught.length/most)]);
 }
 const HISS = 1.4; // Seconds that a cylinder burns like a torch before it bursts.
 
@@ -547,6 +604,9 @@ const STYLE = `
   #dread { background:radial-gradient(ellipse at 50% 42%,transparent 38%,rgba(16,8,3,.5) 78%,rgba(8,3,1,.86)); transition:opacity 1.5s; }
   #dust { background:#1d140d; }
   #flash { position:fixed; inset:0; background:#fff6e2; opacity:0; pointer-events:none; z-index:1; }
+  /* The map controls stay clear of the panel. */
+  @media(min-width:751px) { .menu { right:calc(340px + env(safe-area-inset-right)); } }
+  @media(max-width:750px) and (max-height:760px) { .menu { grid-template-columns:44px 44px; } }
   @media(max-width:750px) { #strike { top:calc(70px + env(safe-area-inset-top)); right:calc(10px + env(safe-area-inset-right)); width:min(270px,calc(100vw - 80px)); max-height:42dvh; font-size:13px; } }`;
 
 /**
@@ -558,14 +618,16 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
   const target = { ...COURT };
   const uniforms = {
     blast: { value: new THREE.Vector4(target.x, 0, target.z, 0) }, survey: { value: 0 }, clock: { value: -FALL }, pit: { value: 1 }, gloom: { value: 0 },
+    scorch: { value: new THREE.DataTexture(new Uint8Array(2*256*256), 256, 256, THREE.RGFormat) }, scorchReach: { value: 1 },
     strikeLand: { value: null }, landGrid: { value: new THREE.Vector4(1300, 20, 131, 0) }, strikeGrain: { value: grain },
     paints: { value: new THREE.DataTexture(new Float32Array(4*MOST).fill(.6), MOST, 1, THREE.RGBAFormat, THREE.FloatType) },
   };
-  const { blast, survey, clock, pit, gloom } = uniforms;
+  const { blast, survey, clock, pit, gloom, scorch, scorchReach } = uniforms;
+  scorch.value.minFilter = scorch.value.magFilter = THREE.LinearFilter;
   const smooth = THREE.MathUtils.smoothstep;
-  const meshes = [], houses = new Map(), depths = new Map();
+  const meshes = [], barks = [], houses = new Map(), depths = new Map();
   let stage = 'ready', shown = true, debris = null, effects = null, hole = null, scar = null, context = null, shadowsDone = false;
-  let ash = null, after = null, bursts = [], quiet = false; // after: the sounds that go on. bursts: gas cylinders that explode, { house, start, at, speed, lands, rest }.
+  let ash = null, after = null, whistle = null, bursts = [], quiet = false; // after: the sounds that go on. whistle: the sound of the dive. bursts: gas cylinders that explode, { house, start, at, speed, lands, rest }.
   let bottles = null, mission = null, zone = null; // mission: the rescue plan, worked out when it is first asked for. zone: the danger of gas on the map.
 
   // A part without an id goes by its number in the whole map: scripts/build_site.mjs adds it when it cuts the map into tiles.
@@ -696,6 +758,52 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     bottles.instanceMatrix.needsUpdate = true;
   }
 
+  /** The trees around the impact: { x, z, tall, limbs }, with points on the branches. In the village they are one mesh, so the trunks are found by the bark that touches the ground. */
+  function forest(reach) {
+    const trees = [], tops = new Map(), wood = new Map(), taken = new Map(), low = [], cell = 2, name = (i, k) => i+','+k;
+    const near = (x, z, visit) => { for (let i = -1; i < 2; i++) for (let k = -1; k < 2; k++) visit(name(Math.round(x/cell)+i, Math.round(z/cell)+k)); };
+    const plantAt = (x, z, tall, limbs = []) => {
+      let free = tall > 2.2;
+      near(x, z, key => { free &&= !taken.has(key); });
+      if (!free) return;
+      taken.set(name(Math.round(x/cell), Math.round(z/cell)), true);
+      trees.push({ x, z, tall, limbs });
+    };
+    const inside = () => Math.hypot(p.x-target.x, p.z-target.z) < reach;
+    const ball = new THREE.Sphere();
+    for (const mesh of barks) {
+      const { geometry, matrixWorld } = mesh, { position } = geometry.attributes;
+      if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+      ball.copy(geometry.boundingSphere).applyMatrix4(matrixWorld);
+      if (Math.hypot(ball.center.x-target.x, ball.center.z-target.z) > ball.radius+reach) continue;
+      for (let i = 0; i < position.count; i++) {
+        p.fromBufferAttribute(position, i).applyMatrix4(matrixWorld);
+        if (!inside()) continue;
+        const key = name(Math.round(p.x/cell), Math.round(p.z/cell));
+        if (!(tops.get(key) > p.y)) tops.set(key, p.y);
+        if (p.y < ground(p.x, p.z)+.3) low.push([p.x, p.z]);
+        else if (i%3 === 0) wood.has(key) ? wood.get(key).push(p.clone()) : wood.set(key, [p.clone()]);
+      }
+    }
+    for (const [x, z] of low) {
+      if (taken.has(name(Math.round(x/cell), Math.round(z/cell)))) continue;
+      let top = -Infinity;
+      const limbs = [];
+      near(x, z, key => { top = Math.max(top, tops.get(key) ?? -Infinity); limbs.push(...wood.get(key) ?? []); });
+      plantAt(x, z, top-ground(x, z), limbs);
+    }
+    scene.traverse(node => { // The orchards.
+      if (!node.isInstancedMesh || !node.parent?.parent?.isLOD || !depths.has(node.material)) return;
+      if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+      const { array } = node.instanceMatrix, { x, z } = node.parent.parent.position;
+      for (let i = 0; i < node.count; i++) {
+        p.set(x+array[i*16+12], 0, z+array[i*16+14]);
+        if (inside()) plantAt(p.x, p.z, array[i*16+5]*node.geometry.boundingBox.max.y);
+      }
+    });
+    return trees.filter(({ x, z }) => Math.hypot(x-target.x, z-target.z) > (CRATER.radius+2)*pit.value);
+  }
+
   function clouds() {
     bursts = [];
     const list = [], y = blast.value.y, random = (low, high) => low+(high-low)*Math.random(), count = n => Math.round(n*(touch ? .4 : 1));
@@ -724,7 +832,7 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
     // Fires that go on burning: in the ruins, on some damaged roofs, and on the ground around the crater. Where they start is an illustration.
     const burn = ([x, y, z], size, start) => {
       for (let i = 0; i < count(12); i++) add(2, [x+random(-size, size), y+size, z+random(-size, size)], [random(-.5, .5), random(2.6, 4.2), random(-.5, .5)], start+1.5+i*1.35, 16.5, .8*size, random(4, 6.5)*size, .06, true);
-      for (let i = 0; i < count(16); i++) add(1.2, [x+random(-1.2, 1.2)*size, y, z+random(-1.2, 1.2)*size], [0, random(1.8, 4.6)*size, 0], start+random(0, 1.3), random(.8, 1.6), 1.05*size, .3*size, .5, true);
+      for (let i = 0; i < count(20); i++) add(1.3, [x+random(-1.3, 1.3)*size, y-.3, z+random(-1.3, 1.3)*size], [0, random(.3, 1.2)*size, 0], start+random(0, 1.3), random(.6, 1.3), random(.45, .7)*size, random(.7, 1.3)*size, .5, true);
     };
     const most = touch ? 6 : 20, wide = ({ box }) => Math.min(2.5, Math.max(1.1, Math.sqrt((box.max.x-box.min.x)*(box.max.z-box.min.z))/8));
     ruins.slice(0, most).forEach((house, i) => burn([house.centre.x, house.box.min.y+.8, house.centre.z], wide(house), 1+i*.7));
@@ -767,6 +875,42 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
       for (let t = 0; t < Math.min(lands, 4); t += touch ? .12 : .045) add(1.2, fly(p, at, speed, t).toArray(), [0, .6, 0], start+t, random(.4, .9), .7, random(.7, 1.5), 1);
       for (let t = .1; t < Math.min(lands, 4); t += touch ? .3 : .15) add(2, fly(p, at, speed, t).toArray(), [0, .9, 0], start+t+.25, random(2, 4), .5, random(1.2, 2.4), 1);
     }
+    // Trees that catch fire from the blast, from the burning homes and from the gas. Where the trees stand is real, which ones burn is an illustration.
+    const reach = scorchReach.value = 110*pit.value, { data, width } = scorch.value.image;
+    data.fill(0);
+    const fires = [{ x: target.x, z: target.z, start: -30*pit.value, reach: 45*pit.value }, ...ruins.slice(0, most).map(({ centre }, i) => ({ x: centre.x, z: centre.z, start: 1+i*.7, reach: 15 })),
+      ...bursts.map(({ at, start }) => ({ x: at.x, z: at.z, start, reach: 17 }))];
+    const bend = (x, up, z) => { // As VERTEX bends it.
+      const away = Math.hypot(x-target.x, z-target.z), lean = smooth(severity(pressure(away, kg())), .55, 1), push = up*.6*lean/away;
+      return [x+(x-target.x)*push, ground(x, z)+up*(1-.45*lean), z+(z-target.z)*push];
+    };
+    for (const { tree: { x, z, tall, limbs }, start: at } of treeFires(forest(reach), fires, touch ? 12 : 34)) {
+      const start = Math.max(at, random(.6, 3)), wide = THREE.MathUtils.clamp(tall*.42, 1.1, 3.6), size = wide/2.2;
+      const fallen = up => { // An orchard tree close to the blast lies on the ground, as VERTEX lays it.
+        const away = Math.hypot(x-target.x, z-target.z), down = 1.45*smooth(severity(pressure(away, kg())), .62, .9), out = up*Math.sin(down)/away;
+        return [x+(x-target.x)*out, ground(x, z)+up*Math.cos(down), z+(z-target.z)*out];
+      };
+      const limb = low => { // A place on a branch, or in the crown of an orchard tree.
+        for (let i = 0; limbs.length && i < 8; i++) {
+          const at = limbs[Math.floor(Math.random()*limbs.length)], up = at.y-ground(at.x, at.z);
+          if (up > low*tall || i === 7) return bend(at.x, up, at.z);
+        }
+        const turn = random(0, 6.283), out = .7*wide*Math.sqrt(Math.random());
+        const [a, b, c] = fallen(random(Math.max(low, .35), .95)*tall);
+        return [a+Math.cos(turn)*out, b, c+Math.sin(turn)*out];
+      };
+      for (let i = 0; i < count(9); i++) add(2, limb(.6), [random(-.5, .5), random(2.2, 3.8), random(-.5, .5)], start+1+i*1.6, 14.5, .9*size, random(3.2, 5)*size, .06, true);
+      for (let i = 0; i < count(46); i++) add(1.3, limb(i%4 ? .35 : .08), [random(-.15, .15), random(.2, .9)*size, random(-.15, .15)], start+random(0, 4), random(.55, 1.2), random(.35, .6)*size, random(.6, 1.05)*size, .5, true);
+      for (let i = 0; i < count(8); i++) add(1, limb(.5), [random(-1.5, 1.5), random(3, 7), random(-1.5, 1.5)], start+random(0, 3), random(1.4, 2.8), .05, .02, .4, true); // Sparks.
+      const step = 2*reach/width, column = v => Math.round((v+reach)/step-.5), cells = Math.ceil(1.7*wide/step), [a, , c] = limbs.length ? bend(x, tall*.8, z) : fallen(tall*.8);
+      for (let i = -cells; i <= cells; i++) for (let k = -cells; k <= cells; k++) {
+        const east = column((x+a)/2-target.x)+i, south = column((z+c)/2-target.z)+k, here = 2*(south*width+east), hot = 255*(1-Math.hypot(i, k)*step/(1.7*wide));
+        if (east < 0 || south < 0 || east >= width || south >= width || hot <= data[here]) continue;
+        data[here] = hot;
+        data[here+1] = 255*start/LAST;
+      }
+    }
+    scorch.value.needsUpdate = true;
     return puffs(list, { clock: uniforms.clock, strikeGrain: uniforms.strikeGrain });
   }
 
@@ -934,6 +1078,8 @@ export function missileSimulator({ scene, camera, ground, shade, muted, calm, ae
       apply();
       after?.stop();
       after = null;
+      whistle?.source.stop();
+      whistle = null;
       dust.getAnimations().forEach(run => run.cancel());
       for (const mesh of [debris, effects, hole, bottles, ash].filter(Boolean)) {
         scene.remove(mesh);
@@ -1035,7 +1181,7 @@ ${view === 'rescue' && mission && house.home ? `      ${ORDER.find(({ id }) => i
       <div class="acts three" style="margin-top:6px">${pressed('before', '', 'Before', !shown)}<button data-act="walk">Walk</button><button data-act="crater">Crater</button>
         <button data-act="air">From the air</button>${pressed('sound', '', 'Sound', !quiet)}<button data-act="again">New impact</button></div>
       <p>${kg().toLocaleString('en')} kg: a crater about ${Math.round(2*CRATER.radius*pit.value)} m wide and ${(CRATER.depth*pit.value).toFixed(1)} m deep.</p>
-      <small class="note">Numbers are homes. None: no protection. Plan: the shelters and mamads of the other page. Mamad: one in every home. Labels read “none → ${view === 'plan' ? 'plan' : 'mamad'}”. Click a building for its details. An estimate from published blast tables, not a prediction: fragments, fire and injuries are not counted. The size of the crater is typical, and where fires start and gas cylinders explode is an illustration.</small>`];
+      <small class="note">Numbers are homes. None: no protection. Plan: the shelters and mamads of the other page. Mamad: one in every home. Labels read “none → ${view === 'plan' ? 'plan' : 'mamad'}”. Click a building for its details. An estimate from published blast tables, not a prediction: fragments, fire and injuries are not counted. The size of the crater is typical, and where fires start, which trees burn and where gas cylinders explode is an illustration. So is the whistle: a real ballistic missile is faster than sound, so it hits before it is heard. Never wait for a whistle before you take shelter.</small>`];
   }
 
   /** Whether a gas cylinder at this home can still burst. */
@@ -1190,6 +1336,7 @@ ${view === 'rescue' && mission && house.home ? `      ${ORDER.find(({ id }) => i
     context.resume();
     tape(boom);
     tape(burst);
+    tape(dive);
     for (const house of houses.values()) house.hit = null;
     judge();
     meshes.forEach(mark);
@@ -1250,6 +1397,23 @@ ${view === 'rescue' && mission && house.home ? `      ${ORDER.find(({ id }) => i
     source.start(context.currentTime+away/SOUND);
   }
 
+  /** The dive. Its speed is corrected all the time, so that it ends at the bang when the camera moves or the pictures come slowly. */
+  function whistling() {
+    const now = context.currentTime, away = camera.position.distanceTo(blast.value), left = away/SOUND-clock.value;
+    if (left < .02) return;
+    if (!whistle) {
+      const source = new AudioBufferSourceNode(context, { buffer: tape(dive) }), volume = new GainNode(context, { gain: 0 });
+      whistle = { source, volume: volume.gain, now, place: Math.max(0, LEAD-left) };
+      source.connect(volume).connect(context.destination);
+      source.start(now, whistle.place);
+    }
+    const { playbackRate } = whistle.source;
+    whistle.place += (now-whistle.now)*playbackRate.value;
+    whistle.now = now;
+    playbackRate.setTargetAtTime(THREE.MathUtils.clamp((LEAD-whistle.place)/left, .5, 2), now, .06); // A slide: a jump in pitch would be heard.
+    whistle.volume.setTargetAtTime(heard() && tab === 'impact' ? .8*THREE.MathUtils.clamp(1.1-away/900, .25, 1) : 0, now, .03);
+  }
+
   return {
     /** The terrain is known: { heights, size, half_m, step_m }. */
     terrain({ heights, size, half_m, step_m }) {
@@ -1276,6 +1440,7 @@ ${view === 'rescue' && mission && house.home ? `      ${ORDER.find(({ id }) => i
         material.needsUpdate = true;
       }
       mesh.customDepthMaterial = depths.get(material);
+      if (/bark$/.test(mesh.name)) barks.push(mesh);
       if (!isBuilding(kind) || !records) return;
       const entry = { mesh, records };
       meshes.push(entry);
@@ -1288,6 +1453,7 @@ ${view === 'rescue' && mission && house.home ? `      ${ORDER.find(({ id }) => i
     },
     remove(gone) {
       meshes.splice(0, meshes.length, ...meshes.filter(({ mesh }) => !gone.includes(mesh)));
+      barks.splice(0, barks.length, ...barks.filter(mesh => !gone.includes(mesh)));
     },
     /** Everything is in the scene, the planted trees too. */
     ready() {
@@ -1334,10 +1500,12 @@ ${view === 'rescue' && mission && house.home ? `      ${ORDER.find(({ id }) => i
       rocket.visible = clock.value < 0;
       rocket.position.set(target.x, blast.value.y, target.z).addScaledVector(course, Math.max(0, -clock.value)*230);
       follow();
+      whistling();
       if (clock.value < 0) return;
       if (before < 0) {
         const away = camera.position.distanceTo(rocket.position);
         bang(boom, rocket.position, 1);
+        whistle?.source.stop(context.currentTime+away/SOUND);
         after = aftermath(context, THREE.MathUtils.clamp(1.3-away/500, .15, 1));
         after.volume.value = 0;
         if (!calm()) {
@@ -1354,7 +1522,7 @@ ${view === 'rescue' && mission && house.home ? `      ${ORDER.find(({ id }) => i
       wave.scale.setScalar(Math.max(.1, reach));
       wave.material.uniforms.fade.value = .5*(1-reach/420);
       if (!shadowsDone) shade();
-      shadowsDone = clock.value > 3;
+      shadowsDone = clock.value > 3 && !(before < 40 && clock.value >= 40); // Once more when the burning trees have lost their leaves.
       // The picture shakes when the wave reaches the camera. A shifted view leaves the camera itself where it is.
       const jolt = (since, strong, fade) => since < 0 || since > 5 ? 0 : strong*Math.exp(-since*fade);
       const since = clock.value-away/SOUND;

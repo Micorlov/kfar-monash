@@ -42,6 +42,15 @@ function crash(rate) {
   });
 }
 
+/** A hollow plastic bin that is knocked over: a dull boom, a crack, and its lid that claps twice more. */
+function tumbling(rate) {
+  return Float32Array.from({ length: rate*.9 }, (_, i) => {
+    const t = i/rate;
+    const clap = (from, loud) => t < from ? 0 : loud*Math.exp(-(t-from)*38)*((Math.random()*2-1)*.7+.6*Math.sin(2*Math.PI*205*(t-from))+.35*Math.sin(2*Math.PI*331*(t-from)));
+    return .55*Math.sin(2*Math.PI*96*t)*Math.exp(-t*17)+clap(0, 1)+clap(.21, .42)+clap(.38, .26)+clap(.62, .12);
+  });
+}
+
 /** Create this in a click or key press, or the browser keeps it silent. */
 export function carSounds() {
   const context = new AudioContext(), rate = context.sampleRate;
@@ -59,7 +68,7 @@ export function carSounds() {
     source.start();
     return { pitch: source.playbackRate, tone: tone.frequency, volume: volume.gain };
   };
-  const hiss = buffer(noise(rate)), dent = buffer(crash(rate));
+  const hiss = buffer(noise(rate)), dent = buffer(crash(rate)), hollow = buffer(tumbling(rate));
   const motor = layer(buffer(engineLoop(rate)), { type: 'lowpass' });
   const road = layer(hiss, { type: 'lowpass' });
   const tyres = layer(hiss, { type: 'bandpass', frequency: 1000, Q: 9 });
@@ -74,7 +83,7 @@ export function carSounds() {
   const set = (param, value) => param.setTargetAtTime(value, context.currentTime, .04);
 
   const engine = { rpm: IDLE, gear: 0 };
-  let active = false, muted = false, lastCrash = 0;
+  let active = false, muted = false, lastCrash = 0, lastKnock = 0;
   const loudness = () => set(master.gain, active && !muted ? .8 : 0);
   const wake = () => { active && !document.hidden ? context.resume() : context.suspend(); };
   document.addEventListener('visibilitychange', wake);
@@ -90,6 +99,14 @@ export function carSounds() {
     mute(on) {
       muted = on;
       loudness();
+    },
+    /** Something light was thrown over at this speed in m/s. */
+    clatter(knock) {
+      if (knock < .8 || context.currentTime < lastKnock+.18) return;
+      lastKnock = context.currentTime;
+      const source = new AudioBufferSourceNode(context, { buffer: hollow, playbackRate: .9+Math.random()*.25 });
+      source.connect(new GainNode(context, { gain: Math.min(1.1, .12+knock/14) })).connect(master);
+      source.start();
     },
     /** paved: whether the car is on asphalt or paving, where tyres squeal. */
     update(car, { throttle, handbrake, horn: pressed }, paved, dt) {

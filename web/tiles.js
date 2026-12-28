@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { bit } from './turns.js';
 
 const AT_ONCE = 6;
 const SHARP = 70; // Metres. Beyond this the small pictures have more detail than the screen can show.
@@ -10,7 +11,7 @@ const KEEP = 1.3; // Let go at this many times the loading distance, so that a s
 const RETRY = 5000; // Milliseconds.
 
 /** Returns undefined for a map in one piece. */
-export function streamTiles(map, heightAt, { add, remove }) {
+export function streamTiles(map, heightAt, { prepare, add, remove }) {
   const { rings, always = [] } = map.userData;
   if (!rings) return;
   MeshoptDecoder.useWorkers?.(2);
@@ -32,15 +33,21 @@ export function streamTiles(map, heightAt, { add, remove }) {
     return { url: tile && `assets/tiles/${ring}/${key}.glb`, near, box, textures, meshes: null, loading: false, retry: 0, distance: Infinity };
   }));
 
-  function show(tile, gltf) {
-    tile.meshes = [];
-    gltf.scene.traverse(node => { if (node.isMesh) tile.meshes.push(node); });
-    for (const mesh of tile.meshes) {
-      mesh.material.dispose();
-      mesh.material = sources.get(mesh.name);
+  async function show(tile, gltf) {
+    const meshes = [];
+    gltf.scene.traverse(node => { if (node.isMesh) meshes.push(node); });
+    for (const mesh of meshes) {
+      const ready = () => {
+        mesh.material.dispose();
+        mesh.material = sources.get(mesh.name);
+        map.add(mesh);
+        prepare(mesh);
+      };
+      if (waiting) ready();
+      else await bit(ready);
     }
-    map.add(...tile.meshes);
-    add(tile.meshes);
+    tile.meshes = meshes;
+    add(meshes);
   }
   function drop(tile) {
     map.remove(...tile.meshes);
@@ -52,7 +59,7 @@ export function streamTiles(map, heightAt, { add, remove }) {
     tile.loading = true;
     try {
       const gltf = await loader.loadAsync(tile.url);
-      if (tile.distance < tile.near*KEEP) show(tile, gltf);
+      if (tile.distance < tile.near*KEEP) await show(tile, gltf);
     } catch (error) {
       console.warn('A part of the map could not be loaded, trying again soon:', error);
       tile.retry = performance.now()+RETRY;

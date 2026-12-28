@@ -1,8 +1,8 @@
-// Tyre smoke on asphalt and dust off it, thrown up by the wheels of the Terrano.
+// Tyre smoke on asphalt and dust off it, thrown up by the wheels of the Terrano, and steam from its radiator after a crash.
 import * as THREE from 'three';
 
 const MAX = 320, LIFE = 1.9; // Puffs kept, and how long one lasts in seconds.
-const RUBBER = [.62, .63, .66], EARTH = [.50, .38, .25];
+const STEAM = [.93, .95, .97], RUBBER = [.62, .63, .66], EARTH = [.50, .38, .25];
 
 /** How many puffs a second one wheel throws up. */
 export const puffing = (pace, slip, paved) => paved ? Math.max(0, slip-.3)*60 : pace > 2 ? Math.min(26, pace*1.3 + slip*30) : 0;
@@ -28,13 +28,14 @@ export function tyreSmoke() {
       varying vec3 cloud;
       ` + shader.vertexShader.replace('#include <begin_vertex>', `
       float age = (time-born.w)/${LIFE.toFixed(1)}, alive = step(0.,age)*step(age,1.);
-      float wide = alive*mix(.22,1.5+.5*drift.w,sqrt(clamp(age,0.,1.)));
+      float steam = step(drift.w,0.); // Marked by a random number below zero: thinner, and there is no ground under it.
+      float wide = alive*mix(mix(.22,.09,steam),mix(1.5+.5*drift.w,.62-.2*drift.w,steam),sqrt(clamp(age,0.,1.)));
       float gone = (1.-exp(-2.6*age*${LIFE.toFixed(1)}))/2.6; // The air slows it down.
       vec3 middle = born.xyz+drift.xyz*gone+vec3(0.,wide*.42+age*.5,0.);
       vec3 right = vec3(viewMatrix[0][0],viewMatrix[1][0],viewMatrix[2][0]), up = vec3(viewMatrix[0][1],viewMatrix[1][1],viewMatrix[2][1]);
       vec3 transformed = middle+(right*position.x+up*position.y)*wide;
       cloud = vec3(position.xy,drift.w*40.+age*.8);
-      puff = vec4(tint.rgb,tint.a*alive*(1.-age)*(1.-age)*smoothstep(0.,.06,age)*smoothstep(.0,.22,transformed.y-born.y));`);
+      puff = vec4(tint.rgb,tint.a*alive*(1.-age)*(1.-age)*smoothstep(0.,.06,age)*max(steam,smoothstep(.0,.22,transformed.y-born.y)));`);
     shader.fragmentShader = `
       varying vec4 puff;
       varying vec3 cloud;
@@ -50,9 +51,20 @@ export function tyreSmoke() {
   mesh.name = 'tyre_smoke';
   mesh.frustumCulled = false; // It moves in the shader.
   mesh.receiveShadow = true;
-  const owed = [0, 0, 0, 0];
+  const owed = [0, 0, 0, 0, 0]; // The last for the steam.
   let next = 0;
 
+  /** Steam from under the bonnet, whose edge is at height y. much: 0 to 1. */
+  mesh.steam = (car, y, much, delta) => {
+    const s = Math.sin(car.yaw), c = Math.cos(car.yaw), vx = car.side*c-car.speed*s, vz = -car.side*s-car.speed*c, off = () => Math.random()-.5;
+    for (owed[4] += (6+26*much)*delta; owed[4] >= 1; owed[4]--, next = (next+1) % MAX) {
+      const right = (off()+off())*.45, ahead = 2.95+off()*.2;
+      born.setXYZW(next, car.x+right*c-ahead*s, y+off()*.1, car.z-right*s-ahead*c, time.value);
+      drift.setXYZW(next, vx*.55+(off()+off())*.9, .5+Math.random()*1.5, vz*.55+(off()+off())*.9, -.01-Math.random());
+      tint.setXYZW(next, ...STEAM, (.1+.22*much)*(.5+Math.random()));
+      born.needsUpdate = drift.needsUpdate = tint.needsUpdate = true;
+    }
+  };
   mesh.tick = delta => { time.value += delta; };
   /** One wheel at { x, z } on ground at height y, for the last delta seconds. */
   mesh.raise = (wheel, at, y, car, slip, paved, delta) => {

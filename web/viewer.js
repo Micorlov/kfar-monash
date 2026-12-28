@@ -4,20 +4,33 @@ import { MapControls } from 'three/addons/controls/MapControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OPEN_GROUND, buildTerrano, drive, solidMap, surfaceMap } from './car.js';
-import { daylightSky, sunlight, skyReflection, streetReflection, placeCarShadow, finishMaterial, mirrorStreet, poolTime } from './daylight.js';
+import { daylightSky, sunlight, skyReflection, streetReflection, placeCarShadow, finishMaterial, setGround, mirrorStreet, poolTime } from './daylight.js';
 import { sunShadows } from './shadows.js';
-import { boardGrain, leafCards, roundBark } from './bark.js';
+import { boardGrain, leafCards, roundBark, roundPipes, sheetRows } from './bark.js';
+import { paneRooms } from './rooms.js';
 import { plantTrees } from './trees.js';
 import { addSwifts } from './swifts.js';
+import { animals } from './animals.js';
+import { flags } from './flags.js';
+import { belongings } from './belongings.js';
 import { streamTiles } from './tiles.js';
 import { atGate, cutBeam } from './gate.js';
 import { carSounds } from './sound.js';
+import { stride, villageSounds } from './village.js';
+import { meets } from './walls.js';
+import { turns } from './turns.js';
 import { skidMarks } from './skids.js';
 import { tyreSmoke } from './smoke.js';
 import { fallingLeaves } from './leaves.js';
 import { growGrass } from './grass.js';
-import { TERRANO, startTraffic } from './traffic.js';
+import { TERRANO, startTraffic, touches } from './traffic.js';
+import { sidewalkBirds } from './birds.js';
+import { sprinklers } from './sprinklers.js';
+import { butterflies } from './butterflies.js';
 import { drawRoadEdges } from './edges.js';
+import { crushStones } from './aggregate.js';
+import { roundMap } from './minimap.js';
+import { floodSimulator } from './flood.js';
 import { cover, switchMode, track } from './stats.js';
 
 const canvas = document.querySelector('#map');
@@ -45,7 +58,7 @@ const views = new Map([
   ['hall', [2, 152, 6, 15, -34]],
   ['garden', [-29, -30, 10, 3.4, 14]],
   ['store', [3, 115, -12, 7, 12]],
-  ['cafe', [-107, 364, -15, 5, -5]],
+  ['cafe', [-107, 364, -9.5, 3.2, -5.5]],
   ['shelter', [-164, 115, 15, 5, 3]],
   ['homes', [-60, 60, 0, 620, 420]], // Where the home front simulator (web/strike.js) opens.
 ]);
@@ -81,7 +94,7 @@ const walks = new Map([
   ['walk', [streetStart.x,streetStart.z,streetHeading]],
   ['walk-cafe', [-113.1,362.8,-1.81]],
   ['walk-store', [-2.8,120.45,-1.02]],
-  ['walk-garden', [-25,-23,.54]],
+  ['walk-garden', [-26.6,-25.7,.54]],
   ['walk-pool', [105,231,-.41,-.18]],
   ['walk-shelter', [-156,116,1.5]],
 ]);
@@ -115,7 +128,7 @@ const reflection = skyReflection(renderer, sky);
 let streetEnvironment;
 const sun = new THREE.DirectionalLight('#ffe2b4', 3.25);
 sun.position.copy(sunlight).multiplyScalar(1500);
-const shadows = sunShadows(scene, sun, sunlight, matchMedia('(pointer: coarse)').matches, () => [traffic?.group, car]);
+const shadows = sunShadows(scene, sun, sunlight, matchMedia('(pointer: coarse)').matches, () => [traffic?.group, birds?.group, car]);
 
 function updateSun() {
   if (walking) return shadows.follow(camera.position, 40, 210, 1.9);
@@ -126,6 +139,7 @@ function updateSun() {
 let ground = () => 0, strike = null;
 const heightAt = (x, z) => ground(x, z) + (strike?.dig(x, z) ?? 0);
 const terrainReady = fetch('assets/terrain_height.json').then(response => response.json()).then(terrain => {
+  setGround(terrain);
   ground = (x, z) => {
     const col = THREE.MathUtils.clamp((x + terrain.half_m) / terrain.step_m, 0, terrain.size - 1.001);
     const row = THREE.MathUtils.clamp((z + terrain.half_m) / terrain.step_m, 0, terrain.size - 1.001);
@@ -175,27 +189,36 @@ canvas.addEventListener('pointerup', async e => {
     if (spot && strike.click(spot)) return;
   }
   const [hit] = pick.intersectObjects(mappedMeshes,false);
-  if (!hit) return;
+  if (!hit) {
+    const [spot] = flood ? pick.intersectObjects(groundMeshes,false) : [], water = spot && flood.at(spot.point.x, spot.point.z);
+    if (water) tell(e, `${Math.round(water.depth*100)} cm of water`, '', `Ground ${water.ground.toFixed(1)} m above sea level`);
+    return;
+  }
   const records = hit.object.userData.records ?? (await buildingIndex)[hit.object.name];
   const entry = records?.find(([end]) => hit.faceIndex < end);
   if (!entry) return;
   const [,source,id,height,method,year] = entry;
   track('building_info', { building: `${source} ${id}` });
   const measured = method === 'BLDG_HT' || method === 'mapped height';
-  info.querySelector('strong').textContent = height.toFixed(2) + ' m · ' + (measured ? 'Recorded height' : 'Estimated height');
-  info.querySelector('em').textContent = strike?.describe(entry, hit.object) ?? '';
-  info.querySelector('span').textContent = [sourceNames[source] ?? source, year, id ? '#' + id : ''].filter(Boolean).join(' · ');
+  tell(e, height.toFixed(2) + ' m · ' + (measured ? 'Recorded height' : 'Estimated height'), strike?.describe(entry, hit.object) ?? '',
+    [sourceNames[source] ?? source, year, id ? '#' + id : ''].filter(Boolean).join(' · '));
+});
+/** Show a few words beside a click. */
+function tell(e, title, more, source) {
+  info.querySelector('strong').textContent = title;
+  info.querySelector('em').textContent = more;
+  info.querySelector('span').textContent = source;
   info.hidden = false;
   info.style.left = Math.min(innerWidth-info.offsetWidth-12, e.clientX+10)+'px';
   const top = e.clientY - info.offsetHeight - 10;
   info.style.top = (top < 70 ? e.clientY + 12 : top)+'px';
-});
+}
 controls.addEventListener('change',()=>{ info.hidden = true; });
-const movementRay = new THREE.Raycaster();
+const movementRay = new THREE.Ray();
 const OBSTACLE = /^(building|greenhouse|parked_(paint|trim)|pylon_(steel|concrete)|water_bank|furniture_|street_(fixture|bark|cement|plaster|steel|yard_(bark|fence|plaster|fixture)))/;
 const grass = growGrass(renderer, matchMedia('(pointer: coarse)').matches);
 scene.add(grass.blades);
-let traffic; // Moving cars and people, once they have arrived.
+let traffic, birds, watering, wings; // Moving cars and people, the birds between them, the sprinklers and the butterflies, once they have arrived.
 // The missile simulator has an address of its own (?game= is the old one), and the ordinary map never loads it.
 const touch = matchMedia('(pointer: coarse)').matches;
 if (/[?&](sim|game)=missile\b/.test(location.search)) {
@@ -204,14 +227,37 @@ if (/[?&](sim|game)=missile\b/.test(location.search)) {
     shade: shadows.refresh, muted: () => muted, calm: () => reducedMotion.matches, aerial: () => !walking,
     go: (place, ...view) => { (place === 'ruins' ? walks : views).set(place, view); visit(place); } });
   terrainReady.then(terrain => { if (terrain) strike.terrain(terrain); });
+  const link = document.querySelector('#missile'); // Here the button leads back.
+  link.href = '?';
+  link.title = 'Back to the ordinary map';
+  link.setAttribute('aria-label', link.title);
+  link.setAttribute('aria-current', 'page');
 }
+let flood; // Rain on the village, once its surveyed ground is here.
+if (!strike) Promise.all([fetch('assets/flood_ground.json').then(r => r.json()), terrainReady]).then(([terrain]) => {
+  flood = floodSimulator({ scene, camera, terrain, ground, reflection, look(x, z) {
+    if (x !== undefined) views.set('flood', [x, z, 0, 70, 60]);
+    visit(x === undefined ? 'village' : 'flood');
+  } });
+  document.querySelector('#rain').hidden = false;
+}).catch(error => console.warn('The flood simulator could not be loaded:', error));
+const living = strike ? null : animals(terrainReady, heightAt); // The simulator keeps the plain ones.
+const things = strike ? null : belongings(terrainReady, heightAt, reflection, touch);
+const waving = strike ? null : flags();
+if (living) scene.add(living.group, things.group, waving.group);
 let tiles; // Loads the small pieces near the camera, when the map is packaged for the web (scripts/build_site.mjs).
 
 /** Set up a mesh of the map, or of one of its tiles. */
 function addToMap(node) {
+  living?.clear(node);
   if (node.name.endsWith('_bark')) roundBark(node.geometry, !touch);
+  if (/^(building_(metal|tower_steel)|street_(yard_)?(trim|fixture|steel|hardware)|street_cement)$/.test(node.name)) roundPipes(node.geometry);
   if (!touch && /^(building_wood|furniture_(wood|yard_items))$/.test(node.name)) boardGrain(node.geometry);
+  things?.add(node);
+  waving?.clear(node, heightAt);
   if (!touch && node.name.endsWith('_leaves')) leafCards(node.geometry);
+  if (/^building_(window|glass)$/.test(node.name)) paneRooms(node);
+  if (/^building_roof_(sand|white|slate)$/.test(node.name)) sheetRows(node.geometry);
   grass.add(node);
   node.receiveShadow = true;
   finishMaterial(node, reflection);
@@ -226,7 +272,7 @@ function addToMap(node) {
   if (/^(building|greenhouse|parked_(paint|trim)|pylon_(steel|concrete)|water_bank|street_(fixture|yard_(bark|fence|fixture)|cement|bark|plaster|steel))/.test(node.name)) solidBuildings.push(node);
 }
 new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/kfar_monash.glb', async gltf => {
-  await terrainReady;
+  await Promise.all([terrainReady, living?.ready, things?.ready]);
   buildings = await buildingIndex;
   scene.add(gltf.scene);
   gltf.scene.traverse(node => {
@@ -241,6 +287,7 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/kfar_monash.glb'
     // Paint lies a few centimetres above the asphalt, too little for the depth buffer from afar.
     if (/^(road_paint|street_(yard_)?joint)/.test(node.name)) Object.assign(node.material, { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
   });
+  crushStones(renderer, touch);
   drawRoadEdges(renderer, gltf.scene, touch);
   beam = cutBeam(gltf.scene.getObjectByName('street_yard_trim'), heightAt);
   scene.add(beam);
@@ -255,14 +302,15 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/kfar_monash.glb'
     material.envMapIntensity = name === "parked_glass" ? 1.5 : .85;
   }
   tiles = streamTiles(gltf.scene, heightAt, {
-    add(meshes) {
-      meshes.forEach(addToMap);
-      solid?.add(meshes.filter(mesh => OBSTACLE.test(mesh.name)));
-      shadows.refresh();
+    prepare(mesh) {
+      addToMap(mesh);
+      if (OBSTACLE.test(mesh.name) && solid) things ? things.without(() => solid.ease([mesh])) : solid.ease([mesh]);
     },
+    add: shadows.refresh,
     remove(meshes) {
       meshes.forEach(grass.remove);
       strike?.remove(meshes);
+      things?.remove(meshes);
       for (const list of [mappedMeshes, solidBuildings]) list.splice(0, list.length, ...list.filter(mesh => !meshes.includes(mesh)));
       shadows.refresh();
     },
@@ -296,6 +344,10 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/kfar_monash.glb'
   const arriving = await startTraffic(gltf.scene, heightAt);
   scene.add(arriving.group);
   traffic = arriving;
+  birds = sidewalkBirds(arriving.strolls, heightAt);
+  watering = sprinklers(arriving.sprinklers, heightAt, sunlight);
+  wings = butterflies(arriving.sprinklers, heightAt);
+  scene.add(birds.group, watering.group, wings.mesh);
 }, event => {
   if (!event.lengthComputable || !event.total) return;
   // The server may compress the file on the way, and then event.total is the smaller, compressed size.
@@ -308,6 +360,7 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/kfar_monash.glb'
 });
 
 const speedometer = document.querySelector('#speed');
+const corner = document.querySelector('#compass'), cornerMap = roundMap(corner);
 const renderDetail = ambientDetail(renderer,camera,touch);
 let dragging = false;
 const keys = new Set();
@@ -317,6 +370,8 @@ let glide = null; // Where the map buttons are turning or zooming the aerial cam
 let flight = null;
 let driving = false; // Driving is street view from behind the car, so walking is true as well.
 let sounds = null;
+let ears = null; // The sounds of the village, on foot and more faintly in the car.
+const pace = new THREE.Vector3(), feet = stride(); // How fast one walks, and where in the step one is.
 
 let yaw = 0;
 let pitch = 0;
@@ -338,15 +393,17 @@ function setWalking(active, inCar = false) {
   glide = null;
   driving = inCar;
   sounds?.on(driving);
+  hearVillage();
+  pace.set(0, 0, 0);
   document.body.classList.toggle('walking', active);
   document.body.classList.toggle('driving', driving);
-  speedometer.hidden = !driving;
+  speedometer.hidden = corner.hidden = !driving;
   controls.enabled = !active;
   camera.near = active ? .055 : .55;
   setLens();
   scene.fog = active ? new THREE.FogExp2('#add9f9', driving ? .0018 : .0022) : new THREE.Fog('#add9f9', 65, 1650);
-  sun.intensity = active ? 5.05 : 4.65;
-  ambient.intensity = active ? 2.35 : 1.5;
+  sun.intensity = active ? 5.3 : 4.65;
+  ambient.intensity = active ? 2.02 : 1.5;
   renderer.toneMappingExposure = active ? 1.08 : 1.03;
   info.hidden = true;
   keys.clear();
@@ -357,6 +414,17 @@ function setWalking(active, inCar = false) {
   }
   updateSun();
 }
+
+/** Browsers start sounds only once the visitor has clicked or typed, so this runs again at the next click. */
+function hearVillage() {
+  if (strike || !living) return; // The simulator has sounds of its own.
+  if (!ears && walking && navigator.userActivation?.hasBeenActive !== false) {
+    ears = villageSounds(living.dogs(), living.cats(), watering?.spots);
+    ears.mute(muted);
+  }
+  ears?.on(walking);
+}
+for (const type of ['click', 'pointerup', 'keydown']) document.addEventListener(type, () => { if (walking && !ears) hearVillage(); });
 
 /** The menu place nearest to a spot, to tell where visitors choose to walk. */
 const nearest = (x, z) => [...views].map(([name, [px, pz]]) => [Math.hypot(x-px, z-pz), name]).sort(([a], [b]) => a-b)[0][1];
@@ -492,6 +560,7 @@ let car = null, carReady = null;
 let beam, waited = 0; // Seconds since the car first came near the gate.
 let solid, lift, skids;
 const smoke = tyreSmoke();
+let steaming = 0; // Seconds left.
 const leaves = fallingLeaves(touch);
 scene.add(leaves);
 async function prepareCar() {
@@ -510,8 +579,12 @@ async function prepareCar() {
     if (/^(road_|street_(yard_)?(road|paving))/.test(node.name)) surfaces.push(node);
     if (OBSTACLE.test(node.name)) obstacles.push(node);
   });
-  lift = surfaceMap(surfaces, heightAt);
-  solid = solidMap(obstacles, trunks, heightAt);
+  // Pieces that arrive from here on add themselves, see `prepare` above.
+  lift = surfaceMap([], heightAt);
+  solid = solidMap([], trunks, heightAt);
+  things?.whole();
+  const learn = () => Promise.all([lift.ease(surfaces), solid.ease(obstacles)]);
+  await (things ? things.without(learn) : learn());
   skids = skidMarks(heightAt, lift);
   scene.add(skids, smoke);
 }
@@ -525,15 +598,29 @@ async function enterCar() {
     sounds = carSounds(); // Before any await, while the browser still counts this as a click.
     sounds.mute(muted);
   }
-  await parkCar();
+  turns.budget = 300; // Someone is waiting.
+  await parkCar().finally(() => { turns.budget = 7; });
+  car.repair();
+  steaming = 0;
+  cornerMap.draw(renderer, scene);
   yaw = 0;
   pitch = -.045;
   chase = state.yaw;
   track('drive_start');
   setWalking(true, true);
 }
+/** Bins and other light things that the car runs into. */
+function rollThings(delta) {
+  if (!things || !solid) return;
+  state.y = car.position.y;
+  const knock = things.roll(delta, driving ? state : null, traffic?.cars.map(({ x, z, yaw, speed }) => ({ x, y: heightAt(x, z), z, yaw, speed })) ?? [], (x, z) => heightAt(x, z)+lift(x, z), solid);
+  if (!knock) return;
+  sounds?.clatter(knock);
+  jolt = Math.max(jolt, reducedMotion.matches ? 0 : Math.min(.12, knock*.012));
+}
 const focus = new THREE.Vector3();
 let chase = carStart.yaw; // Where the camera behind the car faces.
+let clear = 6; // How far behind the car the camera has an open view.
 let trailing = 0, jolt = 0; // The car's speed as the camera follows it, and how hard a knock still shakes it.
 function followCar(delta) {
   const held = (...codes) => Number(codes.some(code => keys.has(code)));
@@ -549,6 +636,12 @@ function followCar(delta) {
   };
   const paved = lift(state.x, state.z) > .04;
   drive(state, input, delta, (x, z) => solid(x, z) || traffic?.solid(x, z), paved ? 1 : OPEN_GROUND);
+  for (const blow of state.blows) {
+    car.dent(blow);
+    if (blow.z < -2.4 && blow.force > 12) steaming = 45; // The radiator bursts, and is empty after so many seconds.
+  }
+  if (steaming > 0) smoke.steam(state, car.position.y+.88, Math.min(1, steaming/30), delta);
+  steaming -= delta;
   smoke.tick(delta);
   skids.follow(state, input.handbrake, (wheel, at, slip, paved) => smoke.raise(wheel, at, heightAt(at.x, at.z) + lift(at.x, at.z), state, slip, paved, delta));
   cover(Math.hypot(state.speed, state.side)*delta);
@@ -563,6 +656,7 @@ function followCar(delta) {
   const heading = state.yaw + (state.speed > 3 ? Math.atan2(-state.side, state.speed)*.6 : 0);
   chase += Math.atan2(Math.sin(heading-chase), Math.cos(heading-chase)) * (1 - Math.exp(-6*delta));
   const around = chase + yaw, rise = THREE.MathUtils.clamp(.2-pitch, .06, 1.3);
+  cornerMap.turn(state.x, state.z, around, state.yaw);
   // Speed opens the lens, and the car pulls away from the camera when it accelerates.
   const calm = reducedMotion.matches, pace = Math.abs(state.speed);
   trailing += (state.speed - trailing) * (1 - Math.exp(-2.5*delta));
@@ -574,7 +668,13 @@ function followCar(delta) {
   }
   const distance = 6.2 + pace*(calm ? .06 : .02) + (calm ? 0 : THREE.MathUtils.clamp((state.speed-trailing)*.16, -1, 1.6));
   focus.set(state.x - 1.2*Math.sin(state.yaw), car.position.y + 1.25, state.z - 1.2*Math.cos(state.yaw));
-  camera.position.set(Math.sin(around)*Math.cos(rise), Math.sin(rise), Math.cos(around)*Math.cos(rise)).multiplyScalar(distance).add(focus);
+  camera.position.set(Math.sin(around)*Math.cos(rise), Math.sin(rise), Math.cos(around)*Math.cos(rise));
+  // A wall never comes between the camera and the car. The camera moves in at once and back out slowly.
+  movementRay.set(focus, camera.position);
+  const open = meets(solidBuildings, movementRay, distance+.4).reduce((least, { object, point }) =>
+    /^(building|greenhouse|street_(cement|plaster|yard_(fence|plaster)))/.test(object.name) ? Math.min(least, point.distanceTo(focus)-.4) : least, distance);
+  clear = Math.max(1.7, Math.min(open, clear + (distance-clear)*(1-Math.exp(-2.5*delta))));
+  camera.position.multiplyScalar(clear).add(focus);
   camera.position.y = Math.max(camera.position.y, heightAt(camera.position.x, camera.position.z) + .6);
   camera.lookAt(focus);
   // Rough ground and knocks shake the camera a little.
@@ -613,6 +713,7 @@ try { muted = localStorage.getItem('muted') === 'true'; } catch { /* The browser
 function setMuted(on) {
   muted = on;
   sounds?.mute(on);
+  ears?.mute(on);
   muteButton.setAttribute('aria-pressed', on);
   try { localStorage.setItem('muted', on); } catch { /* See above. */ }
 }
@@ -644,7 +745,7 @@ document.addEventListener('keydown', event => {
     chase = state.yaw;
     waited = 0;
   }
-  if (driving && event.code === 'KeyM' && !event.repeat) setMuted(!muted);
+  if (walking && event.code === 'KeyM' && !event.repeat) setMuted(!muted);
   if (walking && ['Space', 'KeyH', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'].includes(event.code)) {
     keys.add(event.code);
     event.preventDefault();
@@ -670,17 +771,47 @@ function easeLoad(delta) {
   frameTime = 1/60; // Give the new size time to show its effect.
 }
 
+/** Can one walk this many metres that way? */
+function free(way, distance) {
+  movementRay.set(camera.position, way);
+  movementRay.origin.y -= .92;
+  const ahead = distance + .45;
+  return meets(solidBuildings, movementRay, distance + .65).every(hit => strike?.open(hit))
+    && !traffic?.solid(camera.position.x + way.x*ahead, camera.position.z + way.z*ahead);
+}
+
 let trafficNear = false, shadeTime = 0;
 /** Cars and people give way to the Terrano, and to whoever walks in street view. */
 function moveTraffic(delta) {
   if (!traffic) return;
   const { x, z } = camera.position;
-  const player = walking && !driving ? { x, z, yaw, ahead: .3, behind: .3, half: .3 } : car && { ...TERRANO, x: state.x, z: state.z, yaw: state.yaw };
-  // Their shadows move with them, 60 times a second at most. From high up they are a few pixels long, so four times is enough.
+  const player = walking && !driving ? { x, z, yaw, ahead: .3, behind: .3, half: .3 } : car && { ...TERRANO, x: state.x, z: state.z, yaw: state.yaw, speed: driving ? state.speed : 0 };
+  // Their shadows move with them, 60 times a second at most and 30 when they are not close. From high up they are a few pixels long, so four times is enough.
   const shaded = sun.shadow.camera.right, reach = touch ? Math.min(30, shaded) : shaded;
-  const moved = traffic.update(delta, sun.target.position, player, !reducedMotion.matches, reach);
+  const moved = traffic.update(delta, sun.target.position, player, !reducedMotion.matches, reach, solid, lift);
+  const flutter = birds.update(delta, camera, !reducedMotion.matches, [
+    ...traffic.cars.filter(one => one.speed > 0).map(({ x, z }) => ({ x, z, reach: 3.4 })), ...traffic.walkers.map(({ x, z }) => ({ x, z, reach: 1.5 })),
+    ...driving ? [{ x: state.x, z: state.z, reach: 5 }] : []]);
+  for (const one of birds.flown) ears?.fly(one);
+  // The Terrano glances off before they quite touch.
+  const blow = driving && state.blows?.reduce((most, one) => one.force > most.force ? one : most, { force: 1.5 });
+  const crash = blow?.nx !== undefined && { half: TERRANO.half+.4, ahead: TERRANO.ahead+.5, behind: TERRANO.behind+.5, x: state.x, z: state.z, yaw: state.yaw };
+  for (const one of traffic.cars) {
+    if (crash && touches(one, crash)) {
+      const s = Math.sin(state.yaw), c = Math.cos(state.yaw); // Both feel the same blow, each from its own side.
+      traffic.strike(one, { x: state.x+blow.x*c+blow.z*s, z: state.z-blow.x*s+blow.z*c, nx: -blow.nx*c-blow.nz*s, nz: blow.nx*s-blow.nz*c, force: blow.force });
+      if (!one.sore) one.honk = 2;
+    }
+    one.sore = Math.max(0, (one.sore ?? 0)-delta);
+    if (!one.honk) continue;
+    ears?.honk(one, one.honk > 1);
+    one.sore = 2;
+    one.honk = 0;
+  }
   shadeTime += delta;
-  if (moved && shadeTime > (shaded < 250 ? .015 : .25)) {
+  watering.update(delta, camera, !reducedMotion.matches);
+  wings.update(delta, camera, !reducedMotion.matches);
+  if ((moved || flutter) && shadeTime > (shaded > 250 ? .25 : driving || traffic.near(camera.position, 16) ? .015 : .03)) {
     sun.shadow.needsUpdate = true;
     shadeTime = 0;
   }
@@ -698,23 +829,25 @@ function render() {
   } else if (walking) {
     const forward = Number(keys.has('KeyW') || keys.has('ArrowUp')) - Number(keys.has('KeyS') || keys.has('ArrowDown'));
     const side = Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft'));
-    if (forward || side) {
-      info.hidden = true;
-      const move = new THREE.Vector3(side, 0, -forward).normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
-      const speed = (keys.has('ShiftLeft') || keys.has('ShiftRight')) ? 8 : 3.5;
-      const distance = speed * delta;
-      movementRay.set(camera.position, move);
-      movementRay.ray.origin.y -= .92;
-      movementRay.far = distance + 0.65;
-      const ahead = distance + .45;
-      if (movementRay.intersectObjects(solidBuildings, false).every(hit => strike?.open(hit))
-        && !traffic?.solid(camera.position.x + move.x*ahead, camera.position.z + move.z*ahead)) {
+    if (forward || side) info.hidden = true;
+    const wish = new THREE.Vector3(side, 0, -forward).normalize().multiplyScalar(keys.has('ShiftLeft') || keys.has('ShiftRight') ? 8 : 3.5).applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+    pace.lerp(wish, 1-Math.exp(-11*delta)); // Nobody starts or stops at once.
+    const speed = pace.length();
+    if (speed > .05) {
+      // Someone who walks into a wall at an angle slides along it.
+      const ways = [pace, new THREE.Vector3(pace.x, 0, 0), new THREE.Vector3(0, 0, pace.z)];
+      const way = ways.find(way => way.length() > .3*speed && free(way.clone().normalize(), way.length()*delta));
+      if (way) {
+        const distance = way.length()*delta;
         cover(distance);
-        camera.position.x = THREE.MathUtils.clamp(camera.position.x + move.x * distance, -1290, 1290);
-        camera.position.z = THREE.MathUtils.clamp(camera.position.z + move.z * distance, -1290, 1290);
-      }
+        camera.position.x = THREE.MathUtils.clamp(camera.position.x + way.x*delta, -1290, 1290);
+        camera.position.z = THREE.MathUtils.clamp(camera.position.z + way.z*delta, -1290, 1290);
+        if (feet.walk(distance, speed)) ears?.step(!!lift && lift(camera.position.x, camera.position.z) > .04, speed > 5);
+      } else pace.set(0, 0, 0);
     }
-    camera.position.y = heightAt(camera.position.x, camera.position.z) + 1.8;
+    // The eyes are lowest when a foot comes down.
+    const bob = reducedMotion.matches ? 0 : -.016*Math.min(1, speed/3.5)*(speed > 5 ? 1.8 : 1)*Math.cos(2*Math.PI*feet.along);
+    camera.position.y = heightAt(camera.position.x, camera.position.z) + 1.8 + bob;
     if (camera.position.distanceTo(sun.target.position) > 6) updateSun();
   }
   if (!walking) {
@@ -738,21 +871,32 @@ function render() {
   }
   // Keep an atmospheric horizon when looking across the village and a quiet backdrop
   // outside the mapped square when looking down from above.
-  sky.material.uniforms.aerial.value = walking ? 0 : THREE.MathUtils.smoothstep(camera.position.y, 35, 620);
+  const aloft = sky.material.uniforms.aerial.value = walking ? 0 : THREE.MathUtils.smoothstep(camera.position.y, 35, 620);
   if (!walking) {
+    // From high up the shade is too small to read unless it is deeper.
+    sun.intensity = 4.65 + .7*aloft;
+    ambient.intensity = 1.5 - .52*aloft;
     // Air between the eye and the far side of the village. Extend visibility as we climb.
     scene.fog.near = 40 + 1.1 * camera.position.y;
     scene.fog.far = 1500 + 5.5 * camera.position.y;
   }
   strike?.update(delta);
+  flood?.update(!walking);
   moveTraffic(delta);
+  living?.update(delta, camera, reducedMotion.matches);
+  rollThings(delta);
+  things?.update(camera, reducedMotion.matches);
+  if (ears && walking) {
+    camera.getWorldDirection(focus);
+    ears.update(delta, { ...camera.position, yaw: Math.atan2(-focus.x, -focus.z) }, poolTime.value, traffic?.cars ?? [], driving);
+  }
   tiles?.update(camera.position, trafficNear ? traffic.pictures : []);
   grass.update(camera, walking);
   flySwifts(clock.elapsedTime, camera, !reducedMotion.matches);
   sky.position.copy(camera.position);
   leaves.visible = walking && !reducedMotion.matches;
   if (leaves.visible) leaves.update(delta, camera, heightAt(camera.position.x, camera.position.z));
-  if (renderDetail) renderDetail(scene, driving && !reducedMotion.matches ? focus : null);
+  if (renderDetail) renderDetail(scene, driving ? car : null, !reducedMotion.matches);
   else renderer.render(scene, camera);
 }
 render();

@@ -19,13 +19,15 @@ export function cutBeam(mesh, heightAt) {
     const height = position.getY(i) - heightAt(x, z);
     return height > .8 && height < 1.1;
   };
-  const moving = [], rest = [];
+  const moving = [];
   for (let i = 0; i < index.length; i += 3) {
     const triangle = [index[i], index[i+1], index[i+2]];
-    (triangle.every(inBeam) ? moving : rest).push(...triangle);
+    if (!triangle.every(inBeam)) continue;
+    moving.push(...triangle);
+    index.fill(0, i, i+3); // In place, since belongings.js knows the triangles by their number.
   }
   if (!moving.length) console.warn('The beam of the south gate was not found, so it stays open.');
-  mesh.geometry.setIndex(rest);
+  mesh.geometry.index.needsUpdate = true;
   const geometry = new THREE.BufferGeometry();
   for (const [name, attribute] of Object.entries(mesh.geometry.attributes)) geometry.setAttribute(name, attribute);
   const beam = new THREE.Mesh(geometry.setIndex(moving), mesh.material);

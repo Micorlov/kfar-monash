@@ -30,29 +30,47 @@
     .walking #places, .placing #places, #loading:not(.hidden) ~ #places { display:none; }
     #places :focus-visible { outline-offset:-3px; }
     .tools { right:18px; bottom:30px; padding:5px; display:none; gap:3px; justify-items:center; }
-    .tools button, .menu button { width:44px; height:44px; padding:0; display:grid; place-items:center; font-size:22px; touch-action:none; user-select:none; -webkit-user-select:none; }
+    .tools button, .menu button, .menu a { width:44px; height:44px; padding:0; display:grid; place-items:center; font-size:22px; touch-action:none; user-select:none; -webkit-user-select:none; }
     .walking .tools { display:grid; }
     .menu { right:calc(18px + env(safe-area-inset-right)); bottom:calc(30px + env(safe-area-inset-bottom)); padding:5px; display:grid; gap:3px; }
-    .menu svg, #drive svg { width:24px; height:24px; fill:currentColor; }
-    .menu [aria-pressed=true] { background:#234938; color:#fff; }
+    .menu a { color:#234938; border-radius:9px; }
+    :where(.menu) a:hover { background:#deebe4; }
+    .menu svg { width:24px; height:24px; fill:currentColor; }
+    .menu [hidden], .walking #flood { display:none; }
+    #flood { left:calc(16px + env(safe-area-inset-left)); top:calc(76px + env(safe-area-inset-top)); width:282px; max-height:calc(100dvh - 92px - env(safe-area-inset-top)); overflow:auto; padding:14px 15px; font-size:14px; line-height:1.4; }
+    #flood h2 { margin:0 0 9px; font-size:15px; }
+    #flood p { margin:10px 0 0; font-size:12px; color:#486257; }
+    #flood input, #flood select { font:600 16px system-ui; color:inherit; background:#fff; border:1px solid #8aa196; border-radius:8px; padding:7px 8px; min-height:44px; }
+    #flood input { width:82px; }
+    #flood label { display:inline-block; margin:0 3px 9px 0; }
+    #flood button { min-height:44px; padding:0 14px; font-size:14px; }
+    #flood button:not([type]) { background:#234938; color:#fff; }
+    #flood [name=drain] { margin-top:9px; border:1px solid #8aa196; }
+    #flood output { display:block; margin-top:9px; font-weight:600; }
+    #flood output:empty { display:none; }
+    #flood i { display:inline-block; width:12px; height:12px; margin:0 4px 0 0; border-radius:3px; vertical-align:-1px; }
+    #flood span { white-space:nowrap; margin-right:7px; }
+    #depths { position:fixed; inset:0; overflow:hidden; pointer-events:none; }
+    #depths button { position:absolute; left:0; top:0; padding:5px 9px; border-radius:99px; background:#123a94; color:#fff; border:2px solid #fff; pointer-events:auto; white-space:nowrap; }
+    .menu [aria-pressed=true], .menu [aria-current] { background:#234938; color:#fff; }
     #tilt { font-size:14px; }
-    #drive { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(30px + env(safe-area-inset-bottom)); display:flex; align-items:center; gap:9px; padding:13px 22px; border-radius:99px; background:#234938; color:#fff; font-size:16px; box-shadow:0 3px 18px #162a2459; touch-action:manipulation; }
-    #drive:hover { background:#2f6049; }
     /* Flashes until the car is first entered. */
-    #drive.invite { animation:invite .7s ease-in-out infinite alternate; }
+    #drive.invite { position:relative; background:#234938; color:#fff; animation:invite .7s ease-in-out infinite alternate; }
     #drive.invite::after { content:''; position:absolute; inset:0; border:3px solid #ffb35c; border-radius:inherit; pointer-events:none; animation:ripple 1.4s ease-out infinite; }
     @keyframes invite { to { background:#b8560f; scale:1.07; } }
-    @keyframes ripple { to { transform:scale(1.35,1.8); opacity:0; } }
+    @keyframes ripple { to { transform:scale(1.5); opacity:0; } }
     @media(prefers-reduced-motion:reduce) { #drive.invite, #drive.invite::after { animation:none; } }
     #hint { left:50%; transform:translateX(-50%); top:calc(18px + env(safe-area-inset-top)); padding:11px 18px; font-size:14px; width:max-content; max-width:90vw; text-align:center; pointer-events:none; }
     .placing #map { cursor:crosshair; }
-    .walking .menu, .walking #drive { display:none; }
-    #loading:not(.hidden) ~ .menu, #loading:not(.hidden) ~ #drive { visibility:hidden; }
+    .walking .menu { display:none; }
+    #loading:not(.hidden) ~ .menu { visibility:hidden; }
     .pad { display:grid; grid-template-columns:repeat(3,44px); gap:3px; }
     .pad button:first-child { grid-column:2; }
     .pad button:nth-child(2) { grid-column:1; }
     .extras { display:none; grid-template-columns:repeat(3,44px); gap:3px; }
-    .driving .extras { display:grid; }
+    .walking .extras { display:grid; }
+    body:not(.driving) .extras [data-key] { display:none; }
+    body:not(.driving) .extras #mute { grid-column:2; }
     .extras svg { width:24px; height:24px; fill:currentColor; }
     #mute[aria-pressed=true] .on, #mute[aria-pressed=false] .off { display:none; }
     :focus-visible { outline:3px solid #e08a2c; outline-offset:1px; }
@@ -60,18 +78,26 @@
     #building-info em { display:block; font-style:normal; }
     #building-info span { display:block; font-size:12px; color:#486257; margin-top:4px; }
     #speed { left:18px; bottom:30px; padding:8px 16px; font-size:13px; }
+    #compass { --wide:190px; position:fixed; left:18px; bottom:36px; width:var(--wide); height:var(--wide); border-radius:50%; overflow:hidden; background:#64855f; border:4px solid #fdfdfaef; box-shadow:0 3px 18px #162a2459; pointer-events:none; }
+    #compass > * { position:absolute; left:0; top:0; transform-origin:0 0; will-change:transform; }
+    #compass svg { width:26px; height:26px; margin:-13px; transform-origin:50% 50%; }
+    #compass b { width:20px; height:20px; margin:-10px; transform-origin:50% 50%; border-radius:50%; background:#213833; color:#fff; font:700 11px/20px system-ui; text-align:center; }
+    #compass:not([hidden]) ~ #speed { left:calc(18px + 190px + 10px); }
     #speed strong { font-size:30px; font-variant-numeric:tabular-nums; }
     #loading { position:fixed; inset:0; z-index:4; display:grid; place-items:center; color:#24392c; background:#c6d4ce; font-weight:700; font-size:18px; }
     #loading.hidden { display:none; }
     @media(max-width:750px) {
       .tools, .menu { right:calc(10px + env(safe-area-inset-right)); }
+      #flood output:not(:empty) ~ p:last-child { display:none; } /* Room for the map, once the note has been read. */
       #speed { left:10px; }
+      #compass { left:10px; }
+      #compass:not([hidden]) ~ #speed { left:210px; }
     }
     /* Phones and tablets: clear of the notch and home bar, with one thumb to steer and the other to drive. */
     @media(pointer:coarse) {
       body { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; }
       .walking .tools { right:calc(10px + env(safe-area-inset-right)); left:calc(10px + env(safe-area-inset-left)); bottom:calc(20px + env(safe-area-inset-bottom)); grid-template-columns:64px 64px 1fr 64px; grid-template-rows:repeat(3,64px); gap:8px; padding:0; background:none; box-shadow:none; backdrop-filter:none; pointer-events:none; }
-      .walking .pad, .driving .extras { display:contents; }
+      .walking .pad, .walking .extras { display:contents; }
       .walking .tools button { width:64px; height:64px; background:#fdfdfaef; border-radius:14px; pointer-events:auto; }
       .walking .tools button:active { background:#b9d6c8; }
       /* Far from the pedals, so that nobody leaves the car by mistake. */
@@ -83,11 +109,12 @@
       .extras [data-key=Space] { grid-area:1/4; }
       .extras [data-key=KeyH] { grid-area:2/1; }
       .walking .tools #mute { position:fixed; left:calc(66px + env(safe-area-inset-left)); top:calc(10px + env(safe-area-inset-top)); width:48px; height:48px; }
-      #speed { left:calc(50% + 36px); transform:translateX(-50%); bottom:calc(20px + env(safe-area-inset-bottom)); padding:8px 12px; white-space:nowrap; } /* Midway between the steering and the pedals. */
+      #compass { --wide:128px; left:auto; right:calc(10px + env(safe-area-inset-right)); top:calc(10px + env(safe-area-inset-top)); bottom:auto; }
+      #speed, #compass:not([hidden]) ~ #speed { left:calc(50% + 36px); transform:translateX(-50%); bottom:calc(20px + env(safe-area-inset-bottom)); padding:8px 12px; white-space:nowrap; } /* Midway between the steering and the pedals. */
     }
     @media(pointer:coarse) and (orientation:landscape) {
       .menu { grid-template-columns:44px 44px; bottom:calc(16px + env(safe-area-inset-bottom)); }
-      #speed { left:auto; right:calc(10px + env(safe-area-inset-right)); top:calc(10px + env(safe-area-inset-top)); bottom:auto; transform:none; }
+      #speed, #compass:not([hidden]) ~ #speed { left:auto; right:calc(148px + env(safe-area-inset-right)); top:calc(10px + env(safe-area-inset-top)); bottom:auto; transform:none; }
     }
   </style>
   <script type="importmap">
@@ -105,27 +132,43 @@
   </script>
   <link rel="modulepreload" href="./node_modules/three/build/three.module.js">
   <link rel="modulepreload" href="./node_modules/three/build/three.core.js">
+  <link rel="modulepreload" href="./web/aggregate.js">
   <link rel="modulepreload" href="./web/ambient.js">
+  <link rel="modulepreload" href="./web/animals.js">
   <link rel="modulepreload" href="./web/bark.js">
+  <link rel="modulepreload" href="./web/belongings.js">
+  <link rel="modulepreload" href="./web/birds.js">
   <link rel="modulepreload" href="./web/blast.js">
+  <link rel="modulepreload" href="./web/butterflies.js">
   <link rel="modulepreload" href="./web/car.js">
   <link rel="modulepreload" href="./web/clouds.js">
   <link rel="modulepreload" href="./web/contact.js">
   <link rel="modulepreload" href="./web/daylight.js">
+  <link rel="modulepreload" href="./web/dents.js">
   <link rel="modulepreload" href="./web/edges.js">
+  <link rel="modulepreload" href="./web/flags.js">
+  <link rel="modulepreload" href="./web/flood.js">
   <link rel="modulepreload" href="./web/gate.js">
   <link rel="modulepreload" href="./web/grass.js">
   <link rel="modulepreload" href="./web/leaves.js">
+  <link rel="modulepreload" href="./web/loose.js">
+  <link rel="modulepreload" href="./web/minimap.js">
+  <link rel="modulepreload" href="./web/rescue.js">
+  <link rel="modulepreload" href="./web/rooms.js">
   <link rel="modulepreload" href="./web/shadows.js">
   <link rel="modulepreload" href="./web/shelters.js">
   <link rel="modulepreload" href="./web/skids.js">
   <link rel="modulepreload" href="./web/smoke.js">
   <link rel="modulepreload" href="./web/sound.js">
+  <link rel="modulepreload" href="./web/sprinklers.js">
   <link rel="modulepreload" href="./web/stats.js">
   <link rel="modulepreload" href="./web/swifts.js">
   <link rel="modulepreload" href="./web/tiles.js">
   <link rel="modulepreload" href="./web/traffic.js">
   <link rel="modulepreload" href="./web/trees.js">
+  <link rel="modulepreload" href="./web/turns.js">
+  <link rel="modulepreload" href="./web/village.js">
+  <link rel="modulepreload" href="./web/walls.js">
   <link rel="modulepreload" href="./node_modules/three/examples/jsm/controls/MapControls.js">
   <link rel="modulepreload" href="./node_modules/three/examples/jsm/controls/OrbitControls.js">
   <link rel="modulepreload" href="./node_modules/three/examples/jsm/loaders/GLTFLoader.js">
@@ -136,8 +179,9 @@
   <link rel="preload" href="assets/kfar_monash.glb" as="fetch" crossorigin>
 </head>
 <body>
-  <div id="loading" data-bytes="16013184" role="status">Loading Kfar Monash…</div>
+  <div id="loading" data-bytes="16624852" role="status">Loading Kfar Monash…</div>
   <canvas id="map" aria-label="Interactive 3D map of Kfar Monash"></canvas>
+  <div id="depths"></div>
   <details id="places" class="panel">
     <summary title="Explore Kfar Monash" aria-label="Explore Kfar Monash">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.8"/></svg>
@@ -173,9 +217,21 @@
     <button id="tilt" aria-label="Look straight down" title="Look straight down">2D</button>
     <button id="zoom-in" aria-label="Zoom in" title="Zoom in">+</button>
     <button id="zoom-out" aria-label="Zoom out" title="Zoom out">−</button>
+    <button id="rain" aria-label="Flood simulator" aria-pressed="false" title="Flood simulator: where rain gathers" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c3.5 4.3 5.5 7.1 5.5 9.7a5.5 5.5 0 0 1-11 0C6.5 9.1 8.5 6.3 12 2zM2 19.5c1.7-1.5 3.3-1.5 5 0s3.3 1.5 5 0 3.3-1.5 5 0 3.3 1.5 5 0V22c-1.7 1.5-3.3 1.5-5 0s-3.3-1.5-5 0-3.3 1.5-5 0-3.3-1.5-5 0z"/></svg></button>
+    <a id="missile" href="?sim=missile" aria-label="Home front simulator" title="Home front simulator: shelters and missile impact"><svg viewBox="0 0 24 24" aria-hidden="true"><path transform="rotate(45 12 12)" d="M12-1c2.3 2.200 3.3 4.800 3.3 7.500V15l4.200 3.800V23L15 21.500H9L4.500 23v-4.200L8.700 15V6.500C8.700 3.800 9.700 1.200 12-1z"/></svg></a>
+    <button id="drive" class="invite" aria-label="Drive the Terrano" title="Drive the Terrano (D)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11l1.6-4.7A2 2 0 0 1 8.5 5h7a2 2 0 0 1 1.9 1.3L19 11a2 2 0 0 1 2 2v6h-3v-2H6v2H3v-6a2 2 0 0 1 2-2zm2.2 0h9.6l-1.3-4h-7zM7 12.8a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6zm10 0a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6z"/></svg></button>
     <button id="street" aria-label="Street view" aria-pressed="false" title="Street view: choose a spot on the map"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="4.5" r="3.5"/><path d="M8 9h8a2 2 0 0 1 2 2v5h-2.5v7h-7v-7H6v-5a2 2 0 0 1 2-2z"/></svg></button>
   </div>
-  <button id="drive" class="invite" title="Drive the Terrano (D)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11l1.6-4.7A2 2 0 0 1 8.5 5h7a2 2 0 0 1 1.9 1.3L19 11a2 2 0 0 1 2 2v6h-3v-2H6v2H3v-6a2 2 0 0 1 2-2zm2.2 0h9.6l-1.3-4h-7zM7 12.8a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6zm10 0a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6z"/></svg>Drive</button>
+  <form id="flood" class="panel" aria-label="Flood simulator" hidden>
+    <h2>Flood simulator</h2>
+    <label><input name="mm" type="number" min="1" max="500" step="any" value="100" required inputmode="decimal" aria-label="Rain in millimetres"> mm</label>
+    <label>in <select name="hours" aria-label="How long it rains"><option value="1">1 hour</option><option value="24">24 hours</option></select></label>
+    <button>Let it rain</button><button type="button" name="close">Close</button>
+    <output></output>
+    <button type="button" name="drain" hidden>Let it drain for 3 hours</button>
+    <p><span><i style="background:#8ed7f3"></i>5–15 cm</span><span><i style="background:#3f9ce7"></i>15–50 cm</span><span><i style="background:#204bae"></i>deeper</span></p>
+    <p>Only the shape of the land counts: no drains, and ground that soaks up nothing. The ground follows levels measured at 350 manholes and at the buildings, and is about half a metre off in between, so small hollows are missing and more land may be wet. Click the water for its depth. This shows where water tends to gather, not whether a house is safe.</p>
+  </form>
   <div id="hint" class="panel" role="status" hidden>Choose a spot on the ground to walk there</div>
   <div class="panel tools" role="group" aria-label="Street view controls">
     <button id="back" aria-label="Back to map" title="Back to map (Esc)">✕</button>
@@ -191,8 +247,9 @@
       <button id="mute" aria-label="Mute" aria-pressed="false" title="Mute (M)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 4V5L7 9z"/><path class="on" d="M14.5 8a5 5 0 0 1 0 8v-2.1a3 3 0 0 0 0-3.8zM14.5 4.5a8.5 8.5 0 0 1 0 15v-2a6.5 6.5 0 0 0 0-11z"/><path class="off" d="m15 9.4 1.4-1.4 2.1 2.1L20.6 8 22 9.4l-2.1 2.1 2.1 2.1-1.4 1.4-2.1-2.1-2.1 2.1L15 13.6l2.1-2.1z"/></svg></button>
     </div>
   </div>
+  <div id="compass" aria-hidden="true" hidden><canvas width="2048" height="2048"></canvas><svg viewBox="0 0 24 24"><path fill="#d8231f" stroke="#fff" stroke-width="2" stroke-linejoin="round" d="M12 2l7.5 19L12 16.8 4.500 21z"/></svg><b>N</b></div>
   <div id="speed" class="panel" hidden><strong>0</strong> km/h</div>
   <aside id="building-info" class="panel" aria-live="polite" hidden><strong></strong><em></em><span></span></aside>
-  <script type="module" src="web/viewer.js?v=20"></script>
+  <script type="module" src="web/viewer.js?v=22"></script>
 </body>
 </html>

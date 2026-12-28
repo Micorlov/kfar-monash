@@ -11,17 +11,19 @@ export const UNFOLD = `
 /** A block of round puffs that repeats in all directions: three sizes, 4, 8 and 16 to a side. */
 function puffBlock(renderer, quad) {
   const side = 96, block = new THREE.WebGL3DRenderTarget(side, side, side, { depthBuffer: false });
-  Object.assign(block.texture, { wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, wrapR: THREE.RepeatWrapping, minFilter: THREE.LinearFilter });
+  Object.assign(block.texture, { wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, wrapR: THREE.RepeatWrapping, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }); // A 3D texture is not smoothed by itself, and its steps showed as streaks.
   quad.material = new THREE.ShaderMaterial({
     depthTest: false, depthWrite: false, uniforms: { depth: { value: 0 } },
     vertexShader: 'varying vec2 st; void main() { st = uv; gl_Position = vec4(position.xy,0.,1.); }',
     fragmentShader: `
       varying vec2 st;
       uniform float depth;
-      vec3 random(vec3 p) {
-        p = fract(p*vec3(.1031,.1030,.0973));
-        p += dot(p,p.yxz+33.33);
-        return fract((p.xxy+p.yxx)*p.zyx);
+      vec3 random(vec3 p) { // Whole numbers: with fractions, neighbouring cells came out alike and the puffs lined up in streaks.
+        uvec3 v = uvec3(p)*1664525u+1013904223u;
+        v += v.yzx*v.zxy;
+        v ^= v>>16u;
+        v += v.yzx*v.zxy;
+        return vec3(v>>8u)/16777216.;
       }
       float puffs(vec3 p, float many) {
         p *= many;
@@ -58,6 +60,9 @@ export function paintClouds(renderer, sun, size) {
       uniform vec3 sun;
       uniform highp sampler3D block;
       const float LOW = 1150., TALL = 760.; // Metres.
+      const int STEPS = ${size > 2000 ? 100 : 80};
+      // The block of puffs lies tilted. Upright, the walls between its cells would show as streaks overhead.
+      const mat3 TILT = mat3(.36,.48,-.8,-.8,.6,0.,.48,.64,.6);
       vec3 random(vec3 p) {
         p = fract(p*vec3(.1031,.1030,.0973));
         p += dot(p,p.yxz+33.33);
@@ -93,49 +98,58 @@ export function paintClouds(renderer, sun, size) {
         if (group > 0.) top = max(top,.72*heads(q*1.9+.4,7.,.62)*smoothstep(.0,.16,group));
         return clamp(top*smoothstep(-.20,.04,group),0.,1.);
       }
+      // The sides bulge: with the same outline at every height they would hang like curtains when seen from below.
+      float towerAt(vec3 p) {
+        vec3 a = texture(block,TILT*p/1500.+.21).rgb, b = texture(block,TILT*p/1500.+.68).rgb;
+        return cover(p.xz+vec2(dot(a,vec3(430.,250.,150.))-516.,dot(b,vec3(430.,250.,150.))-516.));
+      }
       float density(vec3 p, float tower, bool fine) {
         float h = (p.y-LOW)/TALL;
         if (h < 0. || h > 1. || tower <= 0.) return 0.;
         float shape = tower*1.3-h-.10;
         if (shape < -.75) return 0.;
-        float puff = dot(texture(block,p/1700.).rgb,vec3(.40,.32,.18));
-        if (fine) puff += .20*(dot(texture(block,p/390.+.37).rgb,vec3(.42,.33,.25))-.6);
-        float body = shape*.8+(puff-.63)*1.75;
+        float puff = dot(texture(block,TILT*p/1700.).rgb,vec3(.40,.32,.18));
+        if (fine) puff += .27*(dot(texture(block,TILT*p/430.+.37).rgb,vec3(.42,.33,.25))-.6)+.21*(dot(texture(block,TILT*p/118.+.11).rgb,vec3(.40,.34,.26))-.6);
+        float body = shape*.8+(puff-.63)*1.75-.55*(1.-smoothstep(.0,.34,tower)); // The puffs shape the rim, not the outline seen from above.
         // Dense in the middle, thin where it dissolves. The base is flat.
-        return smoothstep(0.,.17,body)*smoothstep(0.,.05,h)*smoothstep(.05,.09,tower+(puff-.6)*.35);
+        return smoothstep(0.,.22,body)*smoothstep(0.,.07,h+(puff-.6)*.10);
       }
       void main() {
         vec2 t = st*2.-1., p = vec2(t.x+t.y,t.x-t.y)*.5;
         vec3 d = normalize(vec3(p.x,1.-abs(p.x)-abs(p.y),p.y));
         gl_FragColor = vec4(0.,0.,0.,1.);
         if (d.y < .035) return;
-        float near = LOW/d.y, far = (LOW+TALL)/d.y, stride = (far-near)/80.;
-        float along = near+stride*fract(52.98*fract(dot(gl_FragCoord.xy,vec2(.0671,.00584))));
+        float near = LOW/d.y, far = (LOW+TALL)/d.y, stride = (far-near)/float(STEPS);
+        // Nine different starts in every three by three points, which the smoothing below averages.
+        float along = near+stride*fract(dot(mod(gl_FragCoord.xy,3.),vec2(1.,3.))*.4444+.05);
         float facing = dot(d,sun), clear = 1.;
         // Light scatters forward, which gives the edges near the sun their silver lining.
         float phase = .74+.55*pow(max(0.,facing),6.)+1.5*pow(max(0.,facing),40.);
         vec3 light = vec3(0.);
-        for (int i = 0; i < 80 && clear > .015; i++, along += stride) {
+        for (int i = 0; i < STEPS && clear > .015; i++, along += stride) {
           vec3 at = d*along;
-          float tower = cover(at.xz);
+          float tower = towerAt(at);
           if (tower <= 0.) continue;
           float thick = density(at,tower,true);
           if (thick <= .002) continue;
           float shade = 0.;
           for (int k = 1; k <= 5; k++) {
             vec3 up = at+sun*float(k*k)*16.;
-            shade += density(up,k < 3 ? tower : cover(up.xz),false)*float(2*k-1)*16.;
+            shade += density(up,k < 3 ? tower : towerAt(up),k < 3)*float(2*k-1)*16.;
           }
           float h = (at.y-LOW)/TALL;
-          float direct = .60*exp(-shade*.0105)+.40*exp(-shade*.0021); // The second term stands for light that bounced inside.
-          vec3 colour = vec3(1.,.97,.92)*.88*direct*phase + mix(vec3(.54,.64,.79),vec3(.62,.73,.88),h)*.86;
-          float through = exp(-thick*min(stride,90.)*.021);
+          float direct = .72*exp(-shade*.0165)+.28*exp(-shade*.0026); // The second term stands for light that bounced inside.
+          // Less of the sky reaches into the folds between the heads, and to the base.
+          float fold = smoothstep(.15,1.,dot(texture(block,TILT*at/1700.).rgb,vec3(.25,.35,.40))*.6+dot(texture(block,TILT*at/430.+.37).rgb,vec3(.5,.3,.2))*.4);
+          vec3 colour = vec3(1.,.955,.87)*1.10*direct*phase + mix(vec3(.50,.60,.76),vec3(.64,.76,.93),h)*mix(.55,.98,fold);
+          float through = exp(-thick*min(stride,90.)*.040);
           light += clear*(1.-through)*colour;
           clear *= through;
         }
         // Far clouds sink into the blue of the horizon.
         float distance_ = smoothstep(.035,.17,d.y);
-        gl_FragColor = vec4(sqrt(min(light,1.)*distance_),mix(1.,clear,distance_));
+        light = min(light,.62+.38*(1.-exp(-max(light-.62,0.)/.38))); // The brightest tops keep their shape.
+        gl_FragColor = vec4(sqrt(light*distance_),mix(1.,clear,distance_));
       }`
   });
   // In small squares, so that no single piece of work keeps a phone's graphics chip busy for long.

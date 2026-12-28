@@ -2,12 +2,31 @@ import * as THREE from 'three';
 
 const CELL = 200;  // Metres per side of the squares that switch detail together.
 const NEAR = 320;
+const THIN = 3; // Distant crowns draw one spray of leaves in three, larger.
+
+/** The crown for afar, of the same leaves. Undefined where the sprays do not know their middle (palms, phones): see leafCards in bark.js. */
+export function distantLeaves({ attributes, index }) {
+  const { position, card } = attributes;
+  if (!card?.array.some(v => v)) return;
+  const geometry = new THREE.BufferGeometry(), grown = new Float32Array(position.count*3), kept = [];
+  for (let i = 0; i < position.count; i++) for (let j = 0; j < 3; j++)
+    grown[i*3+j] = position.getComponent(i,j) + (THIN**.45-1)*card.getComponent(i,j); // They overlap, so they need less than the area left out.
+  for (let i = 0; i < index.count; i += 6*THIN) for (let j = i; j < i+6; j++) kept.push(index.getX(j));
+  for (const name in attributes) geometry.setAttribute(name, attributes[name]);
+  geometry.setAttribute('position', new THREE.BufferAttribute(grown, 3));
+  geometry.setIndex(kept);
+  return geometry;
+}
 
 /** Replace the tree_FORM_PART templates in the map with instances at every place listed in trees.json. */
 export function plantTrees(scene, map, places) {
   const templates = {};
   map.traverse(node => { if (node.isMesh && node.name.startsWith('tree_')) templates[node.name] = node; });
   Object.values(templates).forEach(node => node.removeFromParent());
+  for (const form in places) {
+    const leaves = templates[`tree_${form}_leaves`], geometry = distantLeaves(leaves.geometry);
+    if (geometry) templates[`tree_${form}_far`] = { geometry, material: leaves.material };
+  }
   const cells = new Map();
   for (const [form, trees] of Object.entries(places)) for (const tree of trees) {
     const key = Math.floor(tree[0]/CELL) + ',' + Math.floor(tree[2]/CELL);

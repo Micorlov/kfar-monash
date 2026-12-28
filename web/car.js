@@ -1,4 +1,6 @@
 // Red 2002 Nissan Terrano, the short three-door. Origin: on the ground under the rear axle, facing -Z.
+import { ease } from './turns.js';
+import { bodywork } from './dents.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
@@ -28,7 +30,8 @@ function tyre(across, along, grip, dt) {
   return -THREE.MathUtils.clamp(push, -enough, enough);
 }
 
-/** Bounce the velocity { x, z, turn } off whatever the pose runs into, so that the car glances off and spins. */
+/** Bounce the velocity { x, z, turn } off whatever the pose runs into, so that the car glances off and spins.
+ *  Returns where the car was struck, which way in and how fast, in its own coordinates. */
 function bounce(velocity, pose, solid) {
   const s = Math.sin(pose.yaw), c = Math.cos(pose.yaw);
   const hits = OUTLINE.filter(([x, z]) => solid(pose.x + x*c + z*s, pose.z - x*s + z*c));
@@ -57,6 +60,7 @@ function bounce(velocity, pose, solid) {
   const hit = -into*(into < -1 ? 1.25 : 1)/give(nx, nz);
   push(nx, nz, hit);
   push(-nz, nx, THREE.MathUtils.clamp(-along(-nz, nx)/give(-nz, nx), -.25*hit, .25*hit));
+  return { x: px, z: pz, nx: nx*c-nz*s, nz: nx*s+nz*c, force: -into };
 }
 
 function step(car, { throttle, steer, handbrake }, dt, solid, hold) {
@@ -98,7 +102,8 @@ function step(car, { throttle, steer, handbrake }, dt, solid, hold) {
   const { x: wasX, z: wasZ } = velocity;
   let next = move();
   for (let i = 0; i < 3 && !free(next); i++) {
-    bounce(velocity, next, solid);
+    const blow = bounce(velocity, next, solid);
+    if (blow) car.blows.push(blow);
     next = move();
   }
   // Beside a trunk or pole a turn would swing a corner into it, so try going straight and scraping past as well.
@@ -118,12 +123,13 @@ function step(car, { throttle, steer, handbrake }, dt, solid, hold) {
 /**
  * Advance the car. input: throttle and steer from -1 to 1 (left is +1), and handbrake.
  * The car has a speed forward, a speed to its right (side) and a rate of turning left (turn).
- * hit is the speed in m/s that the hardest knock of this call took from it.
+ * hit is the speed in m/s that the hardest knock of this call took from it, blows are all of them, see bounce.
  * hold is the grip of the ground: 1 on asphalt, OPEN_GROUND beside it.
  */
 export function drive(car, input, dt, solid = () => false, hold = 1) {
   const steps = Math.ceil(dt*120);
   car.hit = 0;
+  car.blows = [];
   for (let i = 0; i < steps; i++) step(car, input, dt/steps, solid, hold);
 }
 
@@ -141,14 +147,19 @@ const CELL = .5, HALF = 1300, SIZE = 2*HALF/CELL;
 const inside = (x, z) => Math.abs(x) < HALF && Math.abs(z) < HALF;
 const cell = (x, z) => Math.floor((z+HALF)/CELL)*SIZE + Math.floor((x+HALF)/CELL);
 
-/** Visit points all over the low parts of the meshes with their height above the terrain. */
+/** Visit points all over the low parts of the meshes with their height above the terrain. Pauses now and then, see turns.js. */
 function scan(meshes, heightAt, visit) {
+  // The triangles as they are now: belongings.js blanks some of them again at the next picture.
+  return walk(meshes, meshes.map(mesh => mesh.geometry.index?.array.slice()), heightAt, visit);
+}
+function* walk(meshes, lists, heightAt, visit) {
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
-  for (const mesh of meshes) {
+  for (const [k, mesh] of meshes.entries()) {
     mesh.updateWorldMatrix(true, false);
-    const { position } = mesh.geometry.attributes, index = mesh.geometry.index;
-    for (let i = 0; i < (index ?? position).count; i += 3) {
-      [a, b, c].forEach((v, k) => v.fromBufferAttribute(position, index ? index.getX(i+k) : i+k).applyMatrix4(mesh.matrixWorld));
+    const { position } = mesh.geometry.attributes, index = lists[k];
+    for (let i = 0; i < (index?.length ?? position.count); i += 3) {
+      if (i%300 === 0) yield;
+      [a, b, c].forEach((v, k) => v.fromBufferAttribute(position, index ? index[i+k] : i+k).applyMatrix4(mesh.matrixWorld));
       if ([a, b, c].every(v => v.y > heightAt(v.x, v.z) + 2.5)) continue;
       const steps = Math.ceil(Math.max(a.distanceTo(b), b.distanceTo(c), c.distanceTo(a)) / (CELL*.8));
       for (let u = 0; u <= steps; u++) for (let v = 0; v <= steps-u; v++) {
@@ -163,17 +174,18 @@ function scan(meshes, heightAt, visit) {
 /** Everything between bumper and bonnet height, so that a lookup costs nothing while driving. */
 export function solidMap(meshes, trunks, heightAt) {
   const grid = new Uint8Array(SIZE*SIZE);
-  const add = more => scan(more, heightAt, (i, height) => { if (height > .45 && height < 1.6) grid[i] = 1; });
-  add(meshes);
+  const mark = more => scan(more, heightAt, (i, height) => { if (height > .45 && height < 1.6) grid[i] = 1; });
+  for (const _ of mark(meshes));
   for (const [x, z] of trunks) if (inside(x, z)) grid[cell(x, z)] = 1;
-  return Object.assign((x, z) => grid[cell(x, z)] === 1, { add });
+  return Object.assign((x, z) => grid[cell(x, z)] === 1, { ease: more => ease(mark(more)) });
 }
 
 /** Height of asphalt and paving above the terrain. Open ground is drawn 4 cm up. */
 export function surfaceMap(meshes, heightAt) {
   const grid = new Uint8Array(SIZE*SIZE).fill(4);
-  scan(meshes, heightAt, (i, height) => { if (height < .3) grid[i] = Math.max(grid[i], Math.round(height*100)); });
-  return (x, z) => grid[cell(x, z)] / 100;
+  const mark = more => scan(more, heightAt, (i, height) => { if (height < .3) grid[i] = Math.max(grid[i], Math.round(height*100)); });
+  for (const _ of mark(meshes));
+  return Object.assign((x, z) => grid[cell(x, z)] / 100, { ease: more => ease(mark(more)) });
 }
 
 function label(text, color, background, width, height) {
@@ -209,9 +221,10 @@ export async function buildTerrano(envMap) {
   part('trim').material = trim;
   part('tail').material = tail;
   model.traverse(node => { if (node.isMesh) node.castShadow = node.receiveShadow = true; });
+  const rubber = trim.clone(); // Wheels do not dent.
   const wheels = ['left', 'right'].flatMap(side => ['rear', 'front'].map(end => {
     const wheel = part(`wheel_${side}_${end}`), steering = new THREE.Group();
-    wheel.material = trim;
+    wheel.material = rubber;
     steering.position.copy(wheel.position);
     wheel.position.set(0, 0, 0);
     steering.add(wheel);
@@ -228,6 +241,8 @@ export async function buildTerrano(envMap) {
   const name = label('TERRANO', '#c9ced2', '#55585b', .42, .085);
   name.position.set(-.04, 1.055, .985);
   body.add(frontPlate, backPlate, name);
+  part('paint').material.vertexColors = trim.vertexColors = tail.vertexColors = true; // The scrapes of dents.js
+  Object.assign(car, bodywork(['paint', 'glass', 'tail', 'trim'].map(part), [frontPlate, backPlate, name]));
 
   const up = new THREE.Vector3(), along = new THREE.Vector3(), across = new THREE.Vector3(), basis = new THREE.Matrix4();
   const lifts = [0, 0, 0, 0];
